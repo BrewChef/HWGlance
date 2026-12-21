@@ -1,3 +1,7 @@
+## 0.3.1
+
+- Eget ikon i startmenyen, på oppgavelinjen og i vinduet
+
 ## 0.3.0
 
 - Sier fra i bunnlinjen når det finnes en ny versjon

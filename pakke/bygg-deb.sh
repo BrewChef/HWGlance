@@ -8,6 +8,9 @@ d=$(mktemp -d)
 install -Dm755 target/release/maskinblikk "$d/usr/bin/maskinblikk"
 install -Dm644 pakke/maskinblikk.desktop "$d/usr/share/applications/maskinblikk.desktop"
 install -Dm644 ikon.svg "$d/usr/share/icons/hicolor/scalable/apps/maskinblikk.svg"
+for s in 16 24 32 48 64 128; do
+  install -Dm644 "pakke/ikoner/$s.png" "$d/usr/share/icons/hicolor/${s}x$s/apps/maskinblikk.png"
+done
 install -Dm644 LICENSE "$d/usr/share/doc/maskinblikk/copyright"
 mkdir "$d/DEBIAN"
 cat > "$d/DEBIAN/control" <<SLUTT

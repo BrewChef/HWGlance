@@ -6,3 +6,4 @@ Exec=maskinblikk
 Icon=maskinblikk
 Categories=System;
 StartupWMClass=maskinblikk
+Keywords=hardware;maskinvare;sensor;temperatur;hwinfo;
