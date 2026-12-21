@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod modell;
+mod oppdatering;
 mod rapport;
 mod samle;
 mod vindu;
@@ -10,12 +11,18 @@ const HJELP: &str = "Maskinblikk – oversikt over maskinvaren
   maskinblikk --tekst    skriver oversikten i terminalen (også over SSH)
   maskinblikk --html     skriver HTML-rapport til stdout
   maskinblikk --json     skriver JSON til stdout
-  --vis-private          ta med serienumre, MAC- og IP-adresser";
+  --vis-private          ta med serienumre, MAC- og IP-adresser
+  --uten-nett            ikke se etter ny versjon ved oppstart
+  --versjon              vis versjonsnummer";
 
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     let har = |a: &str| arg.iter().any(|x| x == a);
-    if let Some(u) = arg.iter().find(|a| !["--tekst", "--html", "--json", "--vis-private"].contains(&a.as_str())) {
+    if har("--versjon") || har("--version") {
+        println!("maskinblikk {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if let Some(u) = arg.iter().find(|a| !["--tekst", "--html", "--json", "--vis-private", "--uten-nett"].contains(&a.as_str())) {
         println!("{HJELP}");
         std::process::exit(if u == "--hjelp" || u == "--help" || u == "-h" { 0 } else { 2 });
     }
@@ -31,7 +38,7 @@ fn main() {
         let _ = std::io::Write::write_all(&mut std::io::stdout(), ut.as_bytes());
         return;
     }
-    if let Err(e) = vindu::start() {
+    if let Err(e) = vindu::start(!har("--uten-nett")) {
         eprintln!("Fikk ikke åpnet vindu: {e}\nUten skrivebord (f.eks. over SSH): kjør «maskinblikk --tekst».");
         std::process::exit(1);
     }

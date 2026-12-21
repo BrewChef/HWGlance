@@ -1,4 +1,4 @@
-use crate::{modell::*, rapport, samle};
+use crate::{modell::*, oppdatering, rapport, samle};
 use eframe::egui::{self, Color32, RichText};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -9,6 +9,7 @@ const HET: Color32 = Color32::from_rgb(240, 95, 85);
 
 enum Melding {
     Maskinvare(Vec<Seksjon>),
+    NyVersjon(oppdatering::Ny),
     Puls { sensorer: Vec<Avlesning>, oppetid: Option<String>, egen: Option<(u64, f64)> },
 }
 
@@ -26,9 +27,10 @@ struct App {
     sok: String,
     status: String,
     egen: Option<(u64, f64)>,
+    ny: Option<oppdatering::Ny>,
 }
 
-pub fn start() -> eframe::Result {
+pub fn start(nett: bool) -> eframe::Result {
     let valg = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 720.0])
             .with_min_inner_size([680.0, 420.0]).with_app_id("maskinblikk")
@@ -45,6 +47,15 @@ pub fn start() -> eframe::Result {
         });
         let (tx, rx) = channel();
         let ctx = cc.egui_ctx.clone();
+        if nett {
+            let (tx, ctx) = (tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Some(n) = oppdatering::sjekk() {
+                    let _ = tx.send(Melding::NyVersjon(n));
+                    ctx.request_repaint();
+                }
+            });
+        }
         // Egen tråd: enkelte sensorer (og nvidia-smi) er trege og skal ikke fryse vinduet.
         std::thread::spawn(move || {
             if tx.send(Melding::Maskinvare(samle::samle())).is_err() { return; }
@@ -60,7 +71,7 @@ pub fn start() -> eframe::Result {
             }
         });
         Ok(Box::new(App { rx, hw: vec![], rader: vec![], side: Side::Oversikt, private: false,
-            sok: String::new(), status: String::new(), egen: None }))
+            sok: String::new(), status: String::new(), egen: None, ny: None }))
     }))
 }
 
@@ -69,6 +80,7 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Melding::Maskinvare(h) => self.hw = h,
+                Melding::NyVersjon(n) => self.ny = Some(n),
                 Melding::Puls { sensorer: v, oppetid, egen } => {
                     self.egen = egen;
                     let felt = self.hw.iter_mut().flat_map(|s| &mut s.enheter).flat_map(|e| &mut e.felt);
@@ -267,8 +279,12 @@ impl eframe::App for App {
                     if let Some((_, k)) = samle::klokke() { ui.label(k); }
                     if let Some((m, c)) = self.egen {
                         ui.add_space(12.0);
-                        ui.weak(format!("Maskinblikk: {:.0} MB, {c:.1} % CPU", m as f64 / 1e6).replace('.', ","))
+                        ui.weak(format!("Maskinblikk {}: {:.0} MB, {} % CPU", env!("CARGO_PKG_VERSION"), m as f64 / 1e6, format!("{c:.1}").replace('.', ",")))
                             .on_hover_text("Appens eget forbruk. CPU er andel av hele prosessoren.");
+                    }
+                    if let Some(n) = &self.ny {
+                        ui.add_space(12.0);
+                        ui.hyperlink_to(RichText::new(format!("Ny versjon: {}", n.versjon)).color(VARM), &n.side);
                     }
                 });
             });
