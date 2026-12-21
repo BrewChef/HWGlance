@@ -1,10 +1,10 @@
 [package]
-name = "maskinblikk"
-version = "0.3.1"
+name = "hwglance"
+version = "0.4.0"
 edition = "2024"
-description = "Ryddig oversikt over maskinvaren"
+description = "A tidy overview of your hardware, with live sensors"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/BrewChef/maskinblikk"
+repository = "https://github.com/BrewChef/hwglance"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }

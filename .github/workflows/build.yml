@@ -1,9 +1,9 @@
-name: Bygg og publiser
+name: Build and release
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch: # knappen «Run workflow» publiserer versjonen i Cargo.toml
+  workflow_dispatch: # the "Run workflow" button publishes the version in Cargo.toml
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked
 
-  utgave:
+  release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04
@@ -29,14 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup update stable && rustup default stable
-      - run: pakke/bygg-deb.sh
-      - name: Publiser
+      - run: packaging/build-deb.sh
+      - name: Publish
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if gh release view "v$v" >/dev/null 2>&1; then
-            echo "::error::Versjon $v er allerede publisert. Øk versjonen i Cargo.toml først."
+            echo "::error::Version $v is already published. Raise the version in Cargo.toml first."
             exit 1
           fi
-          gh release create "v$v" target/*.deb --target "$GITHUB_SHA" --title "Maskinblikk $v" --notes-file ENDRINGER.md
+          gh release create "v$v" target/*.deb --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file CHANGELOG.md
         env:
           GH_TOKEN: ${{ github.token }}

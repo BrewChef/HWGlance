@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=HWGlance
+GenericName=Hardware Information
+GenericName[nb]=Maskinvareinformasjon
+Comment=A tidy overview of your hardware, with live sensors
+Comment[nb]=Ryddig oversikt over maskinvaren, med sensorer
+Exec=hwglance
+Icon=hwglance
+Categories=System;
+StartupWMClass=hwglance
+Keywords=hardware;sensors;temperature;hwinfo;cpu;gpu;maskinvare;sensor;

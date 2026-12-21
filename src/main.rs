@@ -1,45 +1,63 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod modell;
-mod oppdatering;
-mod rapport;
-mod samle;
-mod vindu;
+mod collect;
+mod lang;
+mod model;
+mod report;
+mod update;
+mod window;
 
-const HJELP: &str = "Maskinblikk – oversikt over maskinvaren
+use lang::tr;
 
-  maskinblikk            åpner vinduet
-  maskinblikk --tekst    skriver oversikten i terminalen (også over SSH)
-  maskinblikk --html     skriver HTML-rapport til stdout
-  maskinblikk --json     skriver JSON til stdout
-  --vis-private          ta med serienumre, MAC- og IP-adresser
-  --uten-nett            ikke se etter ny versjon ved oppstart
-  --versjon              vis versjonsnummer";
+const HELP: &str = "HWGlance - a tidy overview of your hardware
+
+  hwglance                 open the window
+  hwglance --text          print the overview in the terminal (works over SSH)
+  hwglance --html          print an HTML report
+  hwglance --json          print JSON
+  --show-private           include serial numbers, MAC and IP addresses
+  --lang en|nb             use this language, just this once
+  --offline                do not look for a new version at startup
+  --version                print the version number";
 
 fn main() {
-    let arg: Vec<String> = std::env::args().skip(1).collect();
-    let har = |a: &str| arg.iter().any(|x| x == a);
-    if har("--versjon") || har("--version") {
-        println!("maskinblikk {}", env!("CARGO_PKG_VERSION"));
-        return;
+    lang::set(lang::detect());
+    let mut flags = vec![];
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--text" | "--html" | "--json" | "--show-private" | "--offline" => flags.push(a),
+            "--lang" => match args.next().as_deref().and_then(lang::from_code) {
+                Some(l) => lang::set(l),
+                None => usage(2),
+            },
+            "--version" => {
+                println!("hwglance {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" | "-h" => usage(0),
+            _ => usage(2),
+        }
     }
-    if let Some(u) = arg.iter().find(|a| !["--tekst", "--html", "--json", "--vis-private", "--uten-nett"].contains(&a.as_str())) {
-        println!("{HJELP}");
-        std::process::exit(if u == "--hjelp" || u == "--help" || u == "-h" { 0 } else { 2 });
-    }
-    if har("--tekst") || har("--html") || har("--json") {
-        let mut s = samle::Sensorer::default();
-        s.les(); // CPU-last er en differanse og trenger to målinger
+    let has = |f: &str| flags.iter().any(|x| x == f);
+    if has("--text") || has("--html") || has("--json") {
+        let mut sensors = collect::Sensors::default();
+        sensors.read(); // CPU load is a difference and needs two samples
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let (hw, av, p) = (samle::samle(), s.les(), har("--vis-private"));
-        let ut = if har("--html") { rapport::html(&hw, &av, p) }
-            else if har("--json") { rapport::json(&hw, &av, p) }
-            else { rapport::tekst(&hw, &av, p) };
-        // Ikke krasj når utdata kuttes av f.eks. «| head».
-        let _ = std::io::Write::write_all(&mut std::io::stdout(), ut.as_bytes());
+        let (hw, readings, p) = (collect::collect(), sensors.read(), has("--show-private"));
+        let out = if has("--html") { report::html(&hw, &readings, p) }
+            else if has("--json") { report::json(&hw, &readings, p) }
+            else { report::text(&hw, &readings, p) };
+        // Do not panic when the output is cut short, e.g. by "| head".
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes());
         return;
     }
-    if let Err(e) = vindu::start(!har("--uten-nett")) {
-        eprintln!("Fikk ikke åpnet vindu: {e}\nUten skrivebord (f.eks. over SSH): kjør «maskinblikk --tekst».");
+    if let Err(e) = window::start(!has("--offline")) {
+        eprintln!("{}: {e}\n{}", tr("Could not open a window"), tr("Without a desktop (e.g. over SSH), run: hwglance --text"));
         std::process::exit(1);
     }
+}
+
+fn usage(code: i32) -> ! {
+    println!("{HELP}");
+    std::process::exit(code)
 }

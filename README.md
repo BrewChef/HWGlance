@@ -1,50 +1,62 @@
-# Maskinblikk
+# HWGlance
 
-Ryddig oversikt over maskinvaren i PC-en, med sensorer, søk og rapport. Skrevet i Rust.
-Virker på Linux i dag. Windows og macOS er planlagt.
+A tidy overview of the hardware in your PC, with live sensors, search and reports. Written in Rust.
 
-## Installere (Ubuntu 24.04 eller nyere, 64-bit)
+Works on Linux today. Windows and macOS are planned. The interface is in English and Norwegian.
 
-Last ned `.deb`-filen fra [siste utgave](https://github.com/BrewChef/maskinblikk/releases/latest), og kjør i nedlastingsmappen:
+![HWGlance showing the overview page](docs/screenshot.png)
 
-    sudo apt install ./maskinblikk_*_amd64.deb
+*Sample data*
 
-Avinstaller med `sudo apt remove maskinblikk`.
+## Install (Ubuntu 24.04 or newer, 64-bit)
 
-## Bruk
+Download the `.deb` file from the [latest release](https://github.com/BrewChef/hwglance/releases/latest), then run this in your download folder:
 
-Start fra menyen, eller kjør i terminalen (også over SSH):
+    sudo apt install ./hwglance_*_amd64.deb
 
-    maskinblikk --tekst
+Uninstall with `sudo apt remove hwglance`.
 
-`--html` og `--json` skriver rapport. Serienumre, IP- og MAC-adresser skjules uten `--vis-private`.
+## Use
 
-Mangler vifter og spenninger, er driveren for hovedkortets sensorbrikke trolig ikke lastet.
-På mange hovedkort hjelper `sudo modprobe nct6775`.
+Start it from the menu, or run it in a terminal, which also works over SSH:
 
-## Personvern
+    hwglance --text
 
-Appen spør GitHub ved oppstart om det finnes en ny versjon. Ingen opplysninger om maskinen sendes.
-`--uten-nett` slår av sjekken.
+`--html` and `--json` print a report. Serial numbers, IP and MAC addresses are hidden unless you add `--show-private`.
 
-## Bygge selv
+No root access is needed. If a driver is missing, the overview says so and suggests a fix.
+`modprobe` lasts until the next restart. To make it permanent, put the module name in a file, for example:
 
-Krever Rust 1.95 eller nyere:
+    echo nct6775 | sudo tee /etc/modules-load.d/nct6775.conf
+
+## Privacy
+
+At startup the app asks GitHub whether a newer version exists. Nothing about your machine is sent.
+`--offline` turns this off.
+
+## Build it yourself
+
+Needs Rust 1.95 or newer:
 
     sudo apt install rustup build-essential
     rustup default stable
     cargo run --release
 
-`pakke/bygg-deb.sh` lager installasjonspakken.
+`packaging/build-deb.sh` builds the package.
 
-- `src/modell.rs`: felles datamodell
-- `src/samle/`: én innsamler per operativsystem. `linux.rs` leser /proc, /sys og udev uten root
-- `src/vindu.rs`: grensesnittet (egui)
-- `src/rapport.rs`: tekst, HTML og JSON
-- `src/oppdatering.rs`: versjonssjekken
+- `src/model.rs`: the shared data model
+- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev
+- `src/window.rs`: the interface (egui)
+- `src/report.rs`: text, HTML and JSON
+- `src/lang.rs` and `src/lang/`: languages. A new one is a single translation table
+- `src/update.rs`: the version check
 
-`MASKINBLIKK_ROT=/en/mappe` leser fra et annet rottre, til testing.
+`HWGLANCE_ROOT=/some/dir` reads from another root tree, for testing.
 
-## Lisens
+## Contributing
 
-[GPL v3](LICENSE) eller nyere. Sprer du en endret utgave, må kildekoden følge med under samme lisens.
+Bug reports are most useful with the output of `hwglance --text` attached.
+
+## License
+
+[GPL v3](LICENSE) or later. If you distribute a modified version, its source code must come with it under the same license.
