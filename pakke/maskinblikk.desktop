@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Maskinblikk
+Comment=Oversikt over maskinvaren
+Exec=maskinblikk
+Icon=maskinblikk
+Categories=System;
+StartupWMClass=maskinblikk
