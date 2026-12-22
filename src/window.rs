@@ -292,7 +292,8 @@ impl App {
                 state.show_header(ui, |ui| {
                     ui.selectable_value(&mut self.page, Page::Section(i), &s.name);
                 }).body(|ui| {
-                    for (j, e) in s.devices.iter().enumerate().filter(|(_, e)| matches(e)) {
+                    // A device named like its section is the section's own page, not a sub-item.
+                    for (j, e) in s.devices.iter().enumerate().filter(|(_, e)| e.name != s.name && matches(e)) {
                         let r = ui.add(egui::Button::selectable(self.page == Page::Device(i, j), &e.name).truncate());
                         if r.clicked() { self.page = Page::Device(i, j); }
                     }

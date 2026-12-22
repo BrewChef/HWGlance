@@ -285,7 +285,8 @@ fn motherboard() -> Section {
     Section {
         name: tr("Motherboard and BIOS").into(),
         summary,
-        devices: [board, b, m].into_iter().filter(|e| !e.fields.is_empty()).collect(),
+        devices: [Some(board), Some(b), memory_slots(), Some(m)].into_iter().flatten()
+            .filter(|e| !e.fields.is_empty()).collect(),
     }
 }
 
@@ -298,32 +299,77 @@ fn meminfo() -> HashMap<String, u64> {
         .collect()
 }
 
-fn memory() -> Section {
-    let m = meminfo();
-    let total = m.get("MemTotal").copied().unwrap_or(0);
-    let mut e = Device::new("Overview");
-    e.add("Available to the system", gib(total));
-    e.add("Swap", match m.get("SwapTotal") { Some(0) | None => tr("None").into(), Some(s) => gib(*s) });
+/// One memory slot as the BIOS describes it, and the module in it, if any.
+struct Dimm { slot: String, size: u64, field: HashMap<String, String> }
 
+/// "DIMM 0" + "P0 CHANNEL A" → "DIMM 0 / Channel A". Other vendors' labels pass through.
+fn slot_label(locator: Option<String>, bank: Option<String>) -> Option<String> {
+    let bank = bank.map(|b| {
+        let b = b.split_once(' ').filter(|(p, _)| p.len() <= 3 && p.starts_with('P') && p[1..].chars().all(|c| c.is_ascii_digit()))
+            .map(|(_, rest)| rest.to_string()).unwrap_or(b);
+        b.replace("CHANNEL", "Channel")
+    });
+    let l = [locator, bank].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+    (!l.is_empty()).then_some(l)
+}
+
+fn dimms() -> (Vec<Dimm>, HashMap<String, String>) {
     // systemd/udev reads SMBIOS as root at boot and leaves module data readable here.
     let u = udev("+dmi:id");
     let count: usize = u.get("MEMORY_ARRAY_NUM_DEVICES").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let list = (0..count).map(|i| {
+        let prefix = format!("MEMORY_DEVICE_{i}_");
+        let field: HashMap<String, String> = u.iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), genuine(v.clone())?))).collect();
+        let slot = slot_label(field.get("LOCATOR").cloned(), field.get("BANK_LOCATOR").cloned())
+            .unwrap_or_else(|| trf("Slot {}", &[&(i + 1)]));
+        let size = field.get("SIZE").and_then(|s| s.parse().ok()).unwrap_or(0);
+        Dimm { slot, size, field }
+    }).collect();
+    (list, u)
+}
+
+fn module_name(n: usize, d: &Dimm) -> String {
+    let f = |k: &str| d.field.get(k).cloned().unwrap_or_default();
+    trf("Module {}: {}", &[&n, &[gib_whole(d.size), f("TYPE"), f("MANUFACTURER")].iter()
+        .filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ")])
+}
+
+/// The motherboard's side: which slots exist and what is in them.
+fn memory_slots() -> Option<Device> {
+    let (list, u) = dimms();
+    if list.is_empty() { return None; }
+    let mut e = Device::new("Memory slots");
+    let mut n = 0;
+    for d in &list {
+        if d.size > 0 {
+            n += 1;
+            e.add(&d.slot, module_name(n, d));
+        } else {
+            e.add(&d.slot, tr("Empty"));
+        }
+    }
+    e.add_opt("Maximum capacity", u.get("MEMORY_ARRAY_MAX_CAPACITY").and_then(|s| s.parse().ok()).map(gib_whole));
+    e.add_opt("Error correction", u.get("MEMORY_ARRAY_EC_TYPE").cloned());
+    Some(e)
+}
+
+fn memory() -> Section {
+    let m = meminfo();
+    let total = m.get("MemTotal").copied().unwrap_or(0);
+    // Same name as the section, so it shows as the section's own page rather than a sub-item.
+    let mut e = Device::new("Memory");
+    e.add("Available to the system", gib(total));
+    e.add("Swap", match m.get("SwapTotal") { Some(0) | None => tr("None").into(), Some(s) => gib(*s) });
+    let (list, _) = dimms();
     let mut devices = vec![];
-    let (mut installed, mut used, mut kind, mut speed) = (0u64, 0, String::new(), String::new());
-    for i in 0..count {
-        let f = |k: &str| u.get(&format!("MEMORY_DEVICE_{i}_{k}")).cloned().and_then(genuine);
-        let slot = [f("LOCATOR"), f("BANK_LOCATOR")].into_iter().flatten().collect::<Vec<_>>().join(" / ");
-        let slot = if slot.is_empty() { trf("Slot {}", &[&(i + 1)]) } else { slot };
-        let Some(size) = f("SIZE").and_then(|s| s.parse::<u64>().ok()).filter(|s| *s > 0) else {
-            let mut e = Device::new(trf("{}: empty", &[&slot]));
-            e.add("Status", tr("Empty slot"));
-            devices.push(e);
-            continue;
-        };
-        installed += size;
-        used += 1;
-        let mut e = Device::new(format!("{slot}: {}", gib_whole(size)));
-        e.add("Size", gib_whole(size));
+    let (mut installed, mut kind, mut speed) = (0u64, String::new(), String::new());
+    for d in list.iter().filter(|d| d.size > 0) {
+        let f = |k: &str| d.field.get(k).cloned();
+        installed += d.size;
+        let mut e = Device::new(module_name(devices.len() + 1, d));
+        e.add("Size", gib_whole(d.size));
+        e.add("Installed in", d.slot.as_str());
         e.add_opt("Type", f("TYPE"));
         e.add_opt("Form factor", f("FORM_FACTOR"));
         e.add_opt("Manufacturer", f("MANUFACTURER"));
@@ -337,18 +383,15 @@ fn memory() -> Section {
         speed = f("CONFIGURED_SPEED_MTS").or(f("SPEED_MTS")).map(|s| format!("-{s}")).unwrap_or_default();
         devices.push(e);
     }
-    let summary;
-    if used > 0 {
+    let (used, count) = (devices.len(), list.len());
+    let summary = if used > 0 {
         e.add("Installed", gib_whole(installed));
         e.add("Slots in use", trf("{} of {}", &[&used, &count]));
-        e.add_opt("Motherboard maximum", u.get("MEMORY_ARRAY_MAX_CAPACITY")
-            .and_then(|s| s.parse().ok()).map(|b| gib_whole(b)));
-        e.add_opt("Error correction", u.get("MEMORY_ARRAY_EC_TYPE").cloned());
-        summary = trf("{} {}{} ({} of {} slots)", &[&gib_whole(installed), &kind, &speed, &used, &count]);
+        trf("{} {}{} ({} of {} slots)", &[&gib_whole(installed), &kind, &speed, &used, &count])
     } else {
         e.add("Memory modules", tr("Not reported by the system. Try: sudo dmidecode -t memory"));
-        summary = gib(total);
-    }
+        gib(total)
+    };
     devices.insert(0, e);
     Section { name: tr("Memory").into(), summary, devices }
 }
@@ -368,12 +411,21 @@ fn pci_list() -> Vec<Pci> {
         path: p,
     })).collect()
 }
+/// "Realtek Semiconductor Co., Ltd." → "Realtek".
+fn short_vendor(n: &str) -> String {
+    let mut n = n.to_string();
+    for x in [", Inc.", " Inc.", " Co., Ltd.", " Co.,Ltd.", " Ltd.", " Corporation", " Corp.", " Semiconductor", " Technology", " Electronics", " International"] {
+        n = n.replace(x, "");
+    }
+    n.trim_end_matches([',', ' ']).to_string()
+}
+
 fn vendor_name(id: u16) -> String {
     let n = pci_ids::Vendor::from_id(id).map(|v| v.name().to_string()).unwrap_or(format!("{} {id:04x}", tr("Vendor")));
     // The short form in brackets is the familiar one: "Advanced Micro Devices, Inc. [AMD/ATI]".
     match (n.find('['), n.find(']')) {
         (Some(a), Some(b)) if a < b => n[a + 1..b].to_string(),
-        _ => n.replace(" Corporation", "").replace(" Co., Ltd.", "").replace(", Inc.", "").replace(" Inc.", ""),
+        _ => short_vendor(&n),
     }
 }
 impl Pci {
@@ -515,6 +567,26 @@ fn fs_space(mount_point: &str) -> Option<(u64, u64)> {
         .then(|| (s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64))
 }
 
+/// The maker from a disk's model string, which is often only a part number.
+fn disk_maker(model: &str) -> Option<String> {
+    let m = model.to_uppercase();
+    let known = [("CT", "Crucial"), ("WDC", "WD"), ("WD", "WD"), ("ST", "Seagate"), ("KINGSTON", "Kingston"),
+        ("SAMSUNG", "Samsung"), ("CRUCIAL", "Crucial"), ("SANDISK", "SanDisk"), ("TOSHIBA", "Toshiba"),
+        ("HGST", "HGST"), ("INTEL", "Intel"), ("MICRON", "Micron"), ("SK HYNIX", "SK hynix"), ("HYNIX", "SK hynix"),
+        ("CORSAIR", "Corsair"), ("SEAGATE", "Seagate"), ("ADATA", "ADATA"), ("TEAM", "Team"), ("LEXAR", "Lexar"),
+        ("PNY", "PNY"), ("SABRENT", "Sabrent"), ("PATRIOT", "Patriot"), ("KIOXIA", "Kioxia"), ("HITACHI", "Hitachi")];
+    known.iter().find(|(p, _)| m.starts_with(p) && (p.len() > 3 || m[p.len()..].starts_with(|c: char| c.is_ascii_digit() || c == ' ')))
+        .map(|(_, n)| n.to_string())
+}
+
+/// "SATA port 3" or "USB" for disks that are not NVMe.
+fn connection(p: &Path, bus: Option<&str>) -> Option<String> {
+    if bus == Some("usb") { return Some("USB".into()); }
+    let real = fs::canonicalize(p.join("device")).ok()?;
+    let port = real.iter().filter_map(|c| c.to_str()?.strip_prefix("ata")?.parse::<u32>().ok()).last()?;
+    Some(trf("SATA port {}", &[&port]))
+}
+
 fn storage() -> Section {
     let mounts: Vec<(String, String, String)> = read(path("/proc/mounts")).unwrap_or_default().lines()
         .filter_map(|l| {
@@ -540,15 +612,23 @@ fn storage() -> Section {
             else if n.starts_with("vd") || n.starts_with("xvd") { "Virtual disk" }
             else if read(p.join("queue/rotational")).as_deref() == Some("0") { "SSD (SATA/SAS)" }
             else { "Hard disk" });
-        let mut e = Device::new(if model == n { format!("{kind} {n}") } else { model });
+        let short = tr(if optical { "Optical drive" } else if nvme { "NVMe" } else if bus == Some("usb") { "USB" }
+            else if n.starts_with("mmcblk") { "Memory card" } else if n.starts_with("vd") || n.starts_with("xvd") { "Virtual disk" }
+            else if read(p.join("queue/rotational")).as_deref() == Some("0") { "SSD" } else { "HDD" });
+        let maker = disk_maker(&model);
+        let label = [maker.unwrap_or_default(), if optical { String::new() } else { gb(size) }, short.to_string()]
+            .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+        let mut e = Device::new(format!("{n}: {label}"));
+        e.add("Model", model.as_str());
         e.add("Type", kind);
+        e.add_opt("Connected to", if nvme { link(&p.join("device/device")) }
+            else { connection(&p, bus) });
         if !optical {
             e.add("Size", format!("{} ({})", gb(size), gib(size)));
             summary.push(format!("{} {kind}", gb(size)));
         }
         e.add("Device file", format!("/dev/{n}"));
         e.add_opt("Rotation speed", u.get("ID_ATA_ROTATION_RATE_RPM").filter(|r| *r != "0").map(|r| format!("{r} RPM")));
-        e.add_opt("PCIe link", if nvme { link(&p.join("device/device")) } else { None });
         e.add_opt("Firmware", read(p.join("device/firmware_rev")).or(read(p.join("device/rev"))));
         e.private("Serial number", read(p.join("device/serial")).or(u.get("ID_SERIAL_SHORT").cloned()));
         let parts = dir(&p).into_iter().filter(|d| d.join("partition").exists()).map(|d| (name(&d), d));
@@ -578,14 +658,6 @@ fn storage() -> Section {
             }
         }
         devices.push(e);
-    }
-    // Identical disks must be distinguishable in the menu.
-    let names: Vec<String> = devices.iter().map(|e| e.name.clone()).collect();
-    for e in &mut devices {
-        if names.iter().filter(|n| **n == e.name).count() > 1 {
-            let file = e.fields.iter().find(|f| f.name == tr("Device file")).map(|f| f.value.replace("/dev/", ""));
-            e.name = format!("{} ({})", e.name, file.unwrap_or_default());
-        }
     }
     let mut grouped: Vec<(String, usize)> = vec![];
     for k in summary {

@@ -1,3 +1,11 @@
+## 0.5.0
+
+- Memory slots are listed under the motherboard, with the module in each slot
+- Memory modules are named by size, type and maker, and say which slot they sit in
+- Disks are named by device, maker, size and type, and say what they are connected to
+- Shorter names for network adapters and other devices
+- The memory summary shows directly on the Memory page
+
 ## 0.4.1
 
 - Copy buttons now put the command on the clipboard
