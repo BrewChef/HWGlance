@@ -2,7 +2,7 @@
 
 A tidy overview of the hardware in your PC, with live sensors, search and reports. Written in Rust.
 
-Works on Linux today. Windows and macOS are planned. The interface is in English and Norwegian.
+Works on Linux and Windows. macOS is planned. The interface is in English and Norwegian.
 
 ![HWGlance showing the overview page](docs/screenshot.png)
 
@@ -15,6 +15,12 @@ Download the `.deb` file from the [latest release](https://github.com/BrewChef/h
     sudo apt install ./hwglance_*_amd64.deb
 
 Uninstall with `sudo apt remove hwglance`.
+
+## Install on Windows (10 or 11, 64-bit)
+
+Download `hwglance-*-setup.exe` from the [latest release](https://github.com/BrewChef/HWGlance/releases/latest) and run it. It installs for your user only. Windows SmartScreen may warn about an unknown publisher the first time, because the program is not signed with a paid certificate: choose **More info**, then **Run anyway**. Uninstall from Settings → Apps.
+
+On Windows the processor temperature, fan speeds and voltages are not shown: Windows only gives them to programs with their own kernel driver.
 
 ## Use
 
@@ -47,7 +53,7 @@ Needs Rust 1.95 or newer:
 `packaging/build-deb.sh` builds the package.
 
 - `src/model.rs`: the shared data model
-- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev
+- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev, `windows.rs` reads WMI. `common.rs` holds what they share
 - `src/window.rs`: the interface (egui)
 - `src/report.rs`: text, HTML and JSON
 - `src/lang.rs` and `src/lang/`: languages. A new one is a single translation table

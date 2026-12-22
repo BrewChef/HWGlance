@@ -244,13 +244,13 @@ fn memory() -> Section {
         d.add_opt("Form factor", num(r, "FormFactor").and_then(|f| match f { 8 => Some("DIMM".to_string()), 12 => Some("SODIMM".to_string()), _ => None }));
         d.add_opt("Manufacturer", text(r, "Manufacturer"));
         d.add_opt("Part number", text(r, "PartNumber"));
-        d.add_opt("Rated speed", num(r, "Speed").map(|s| format!("{s} MT/s")));
-        d.add_opt("Running at", num(r, "ConfiguredClockSpeed").map(|s| format!("{s} MT/s")));
+        d.add_opt("Rated speed", num(r, "Speed").filter(|s| *s > 0).map(|s| format!("{s} MT/s")));
+        d.add_opt("Running at", num(r, "ConfiguredClockSpeed").filter(|s| *s > 0).map(|s| format!("{s} MT/s")));
         d.add_opt("Voltage", num(r, "ConfiguredVoltage").filter(|v| *v > 0).map(|v| format!("{} V", format!("{:.2}", v as f64 / 1000.0).replace('.', dec()))));
         d.add_opt("Rank", num(r, "Attributes").filter(|a| *a > 0).map(|a| a.to_string()));
         d.private("Serial number", text(r, "SerialNumber"));
         kind = num(r, "SMBIOSMemoryType").and_then(memory_type).unwrap_or("").into();
-        speed = num(r, "ConfiguredClockSpeed").or(num(r, "Speed")).map(|s| format!("-{s}")).unwrap_or_default();
+        speed = num(r, "ConfiguredClockSpeed").filter(|s| *s > 0).or(num(r, "Speed").filter(|s| *s > 0)).map(|s| format!("-{s}")).unwrap_or_default();
         devices.push(d);
     }
     let used = devices.len();
@@ -483,7 +483,8 @@ pub fn hints() -> Vec<Hint> {
     for r in query("SELECT Name, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0").iter().take(5) {
         // 22 means the user disabled the device on purpose.
         if num(r, "ConfigManagerErrorCode") == Some(22) { continue; }
-        let name = text(r, "Name").unwrap_or(tr("Unknown device").into());
+        // A device without a name gives the user nothing to act on.
+        let Some(name) = text(r, "Name") else { continue };
         out.push(Hint { text: trf("Windows has no working driver for {}. Windows Update or the maker's website usually has one.", &[&name]), command: None });
     }
     let (list, count, _) = modules();
