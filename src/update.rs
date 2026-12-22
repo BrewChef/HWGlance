@@ -32,7 +32,9 @@ pub fn check() -> Option<Release> {
 fn interpret(reply: &str, ours: &str) -> Option<Release> {
     let j: serde_json::Value = serde_json::from_str(reply).ok()?;
     let tag = j["tag_name"].as_str()?;
-    let page = j["html_url"].as_str().filter(|s| s.starts_with("https://github.com/BrewChef/hwglance/"))?;
+    // GitHub ignores case in owner and repository names, so compare without it.
+    let page = j["html_url"].as_str()
+        .filter(|s| s.to_lowercase().starts_with("https://github.com/brewchef/hwglance/"))?;
     newer(tag, ours).then(|| Release { version: tag.trim_start_matches('v').into(), page: page.into() })
 }
 
@@ -53,5 +55,6 @@ mod test {
         assert!(interpret(s, "0.4.0").is_none());
         assert!(interpret(r#"{"message":"Not Found"}"#, "0.3.0").is_none());
         assert!(interpret(&s.replace("github.com/BrewChef", "example.com/x"), "0.3.0").is_none());
+        assert!(interpret(&s.replace("hwglance", "HWGlance"), "0.3.0").is_some());
     }
 }
