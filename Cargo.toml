@@ -1,6 +1,6 @@
 [package]
 name = "hwglance"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "A tidy overview of your hardware, with live sensors"
 license = "GPL-3.0-or-later"
@@ -20,3 +20,14 @@ ureq = "3"
 opt-level = 3
 lto = "thin"
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+wmi = "0.18"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation", "Win32_System_Console", "Win32_Foundation"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+sys-locale = "0.3"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

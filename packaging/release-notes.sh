@@ -4,8 +4,9 @@ set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 file="hwglance_${version}_amd64.deb"
+setup="hwglance-${version}-setup.exe"
 cat <<EOF
-## Install or update (Ubuntu 24.04 or newer, 64-bit)
+## Linux: install or update (Ubuntu 24.04 or newer, 64-bit)
 
 1. Close HWGlance if it is running.
 2. Download \`$file\` under **Assets** below.
@@ -17,6 +18,15 @@ cat <<EOF
 
 A notice about \`_apt\` and "Permission denied" during the install is harmless.
 To uninstall: \`sudo apt remove hwglance\`
+
+## Windows: install or update (Windows 10 or 11, 64-bit)
+
+1. Close HWGlance if it is running.
+2. Download \`$setup\` under **Assets** below and run it. It installs for your user only, without administrator rights.
+3. The first time, Windows SmartScreen may say the publisher is unknown, because the program is not signed with a paid certificate. Choose **More info**, then **Run anyway**.
+4. Start HWGlance from the Start menu.
+
+To uninstall: Settings → Apps → Installed apps → HWGlance → Uninstall.
 
 ## What's new
 EOF

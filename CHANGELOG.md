@@ -1,3 +1,8 @@
+## 0.7.0
+
+- Windows version, with an installer that also uninstalls from Settings
+- On Windows the processor temperature, fans and voltages are marked as needing a driver, since Windows keeps them from ordinary programs
+
 ## 0.6.0
 
 - New Usage page: processor, graphics, memory, disks, network and the most active programs, with the last minute as small graphs

@@ -44,6 +44,9 @@ pub fn detect() -> Lang {
     let saved = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| from_code(&s));
     let system = || ["LC_ALL", "LC_MESSAGES", "LANG"].iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).and_then(|v| from_code(&v));
+    // Windows and macOS do not use LANG; ask the system instead.
+    #[cfg(not(target_os = "linux"))]
+    let system = || system().or_else(|| sys_locale::get_locale().and_then(|l| from_code(&l)));
     saved.or_else(system).unwrap_or(Lang::En)
 }
 

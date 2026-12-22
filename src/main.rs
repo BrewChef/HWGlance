@@ -25,6 +25,12 @@ fn main() {
         collect::helper();
         return;
     }
+    // A window program on Windows has no console; borrow the terminal it was started from.
+    #[cfg(windows)]
+    if std::env::args().len() > 1 {
+        // SAFETY: AttachConsole has no preconditions; failure only means there is no console.
+        unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    }
     lang::set(lang::detect());
     let mut flags = vec![];
     let mut args = std::env::args().skip(1);

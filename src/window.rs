@@ -241,6 +241,7 @@ impl App {
                 for r in &mut self.rows { r.min = r.a.value; r.max = r.a.value; r.sum = r.a.value; r.n = 1; }
             }
         });
+        if let Some(note) = collect::sensor_note() { ui.weak(tr(note)); }
         ui.add_space(8.0);
         if self.rows.is_empty() { ui.spinner(); return; }
         let mut i = 0;
@@ -351,6 +352,13 @@ impl App {
             line += &trf(" · {} GHz average", &[&fmt2(freq.iter().sum::<f64>() / freq.len() as f64 / 1000.0)]);
         }
         ui.weak(line);
+        if collect::POWER_ACCESS != collect::PowerAccess::Admin {
+            if collect::sensor_note().is_some() {
+                row(ui, tr("Temperature"), tr("Requires driver")).on_hover_text(tr(collect::sensor_note().unwrap_or_default()));
+                row(ui, tr("Power"), tr("Requires driver")).on_hover_text(tr(collect::sensor_note().unwrap_or_default()));
+            }
+            return;
+        }
         let state = elevate::state();
         ui.horizontal(|ui| {
             ui.label(tr("Power"));

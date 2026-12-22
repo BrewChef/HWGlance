@@ -1,7 +1,7 @@
 name: Build and release
 on:
   push:
-    branches: [main]
+    branches: [main, 'windows-*']
   pull_request:
   workflow_dispatch: # the "Run workflow" button publishes the version in Cargo.toml
 
@@ -20,9 +20,34 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked
 
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release --locked
+      - name: Try the program on this Windows machine
+        shell: pwsh
+        run: |
+          .\target\release\hwglance.exe --text --offline > target\windows-report.txt
+          Get-Content target\windows-report.txt
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$v" packaging\windows\hwglance.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            target/hwglance-*-setup.exe
+            target/windows-report.txt
+
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -30,6 +55,10 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup update stable && rustup default stable
       - run: packaging/build-deb.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: target
       - name: Publish
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -38,6 +67,6 @@ jobs:
             exit 1
           fi
           packaging/release-notes.sh > notes.md
-          gh release create "v$v" target/*.deb --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file notes.md
+          gh release create "v$v" target/*.deb target/hwglance-*-setup.exe --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

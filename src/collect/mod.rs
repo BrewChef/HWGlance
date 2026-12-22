@@ -1,10 +1,16 @@
 //! One collector per operating system, all exposing the same functions.
+mod common;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod other {
     use crate::lang::tr;
     use crate::model::*;
@@ -47,5 +53,32 @@ mod other {
         }
     }
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use other::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
+
+/// How the processor's power use can be read on this system.
+#[derive(PartialEq)]
+#[allow(dead_code)]
+pub enum PowerAccess {
+    /// Through the helper, after the administrator password.
+    Admin,
+    /// Only with a kernel driver HWGlance does not include.
+    Driver,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+pub const POWER_ACCESS: PowerAccess = PowerAccess::Admin;
+#[cfg(windows)]
+pub const POWER_ACCESS: PowerAccess = PowerAccess::Driver;
+#[cfg(not(any(target_os = "linux", windows)))]
+pub const POWER_ACCESS: PowerAccess = PowerAccess::Unavailable;
+
+/// Shown on the sensor page when the system keeps sensors from ordinary programs.
+pub fn sensor_note() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("Windows only gives the processor temperature, fan speeds and voltages to programs with their own kernel driver. HWGlance does not include one yet.")
+    } else {
+        None
+    }
+}
