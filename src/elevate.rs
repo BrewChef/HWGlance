@@ -5,6 +5,7 @@ use crate::lang::tr;
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
+#[cfg(target_os = "linux")]
 use std::process::ChildStdin;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
@@ -21,6 +22,7 @@ pub enum State {
 static STATE: Mutex<State> = Mutex::new(State::Off);
 static VALUES: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
 /// Kept open while the window runs; the helper stops when it closes.
+#[cfg(target_os = "linux")]
 static LIFELINE: Mutex<Option<ChildStdin>> = Mutex::new(None);
 
 pub fn state() -> State {

@@ -30,8 +30,12 @@ jobs:
       - name: Try the program on this Windows machine
         shell: pwsh
         run: |
-          .\target\release\hwglance.exe --text --offline > target\windows-report.txt
+          # A window program is not waited for unless started like this.
+          $p = Start-Process .\target\release\hwglance.exe -ArgumentList '--text','--offline' -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput target\windows-report.txt -RedirectStandardError target\windows-errors.txt
+          "Exit code: $($p.ExitCode)"
           Get-Content target\windows-report.txt
+          Get-Content target\windows-errors.txt
       - name: Build the installer
         shell: pwsh
         run: |
