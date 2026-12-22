@@ -191,4 +191,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Memory card", "Minnekort"),
     ("SSD", "SSD"),
     ("HDD", "HDD"),
+    ("Slot name in BIOS", "Spornavn i BIOS"),
+    ("Both memory modules sit in channel {} ({} and {}), so the memory runs in single channel at about half the bandwidth. Move one of them to the other channel. The motherboard manual shows which slot.", "Begge minnebrikkene sitter i kanal {} ({} og {}), så minnet kjører i én kanal med omtrent halv båndbredde. Flytt den ene til den andre kanalen. Håndboken til hovedkortet viser hvilket spor."),
+    ("The memory modules sit in {} and {}. Most motherboards recommend {} and {} for two modules, which gives more stable memory, especially at high speeds. Check the motherboard manual.", "Minnebrikkene sitter i {} og {}. De fleste hovedkort anbefaler {} og {} for to brikker, det gir mer stabilt minne, særlig ved høy hastighet. Sjekk håndboken til hovedkortet."),
 ];

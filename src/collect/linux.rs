@@ -300,7 +300,15 @@ fn meminfo() -> HashMap<String, u64> {
 }
 
 /// One memory slot as the BIOS describes it, and the module in it, if any.
-struct Dimm { slot: String, size: u64, field: HashMap<String, String> }
+struct Dimm { slot: String, bios_name: Option<String>, pos: Option<(char, u32)>, size: u64, field: HashMap<String, String> }
+
+/// "DIMM 1" + "P0 CHANNEL A" → ('A', 2), printed as A2: the name on the board itself.
+/// Asus, MSI, Gigabyte and ASRock number the slots in each channel this way.
+fn board_slot(locator: Option<&String>, bank: Option<&String>) -> Option<(char, u32)> {
+    let n: u32 = locator?.trim().strip_prefix("DIMM")?.trim().parse().ok()?;
+    let c = bank?.to_uppercase().split("CHANNEL").nth(1)?.trim().chars().next()?;
+    c.is_ascii_alphabetic().then_some((c, n + 1))
+}
 
 /// "DIMM 0" + "P0 CHANNEL A" → "DIMM 0 / Channel A". Other vendors' labels pass through.
 fn slot_label(locator: Option<String>, bank: Option<String>) -> Option<String> {
@@ -321,10 +329,12 @@ fn dimms() -> (Vec<Dimm>, HashMap<String, String>) {
         let prefix = format!("MEMORY_DEVICE_{i}_");
         let field: HashMap<String, String> = u.iter()
             .filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), genuine(v.clone())?))).collect();
-        let slot = slot_label(field.get("LOCATOR").cloned(), field.get("BANK_LOCATOR").cloned())
+        let bios_name = slot_label(field.get("LOCATOR").cloned(), field.get("BANK_LOCATOR").cloned());
+        let pos = board_slot(field.get("LOCATOR"), field.get("BANK_LOCATOR"));
+        let slot = pos.map(|(c, n)| format!("{c}{n}")).or(bios_name.clone())
             .unwrap_or_else(|| trf("Slot {}", &[&(i + 1)]));
         let size = field.get("SIZE").and_then(|s| s.parse().ok()).unwrap_or(0);
-        Dimm { slot, size, field }
+        Dimm { slot, bios_name, pos, size, field }
     }).collect();
     (list, u)
 }
@@ -370,6 +380,7 @@ fn memory() -> Section {
         let mut e = Device::new(module_name(devices.len() + 1, d));
         e.add("Size", gib_whole(d.size));
         e.add("Installed in", d.slot.as_str());
+        if d.pos.is_some() { e.add_opt("Slot name in BIOS", d.bios_name.clone()); }
         e.add_opt("Type", f("TYPE"));
         e.add_opt("Form factor", f("FORM_FACTOR"));
         e.add_opt("Manufacturer", f("MANUFACTURER"));
@@ -909,6 +920,28 @@ impl Sensors {
 
 // ───────────────────────── Hints ─────────────────────────
 
+/// Two modules placed so they lose bandwidth or stability. Only when the BIOS names the channels.
+fn memory_hints() -> Vec<Hint> {
+    let (list, _) = dimms();
+    let used: Vec<&Dimm> = list.iter().filter(|d| d.size > 0).collect();
+    let Some(pos) = used.iter().map(|d| d.pos).collect::<Option<Vec<_>>>() else { return vec![] };
+    if pos.len() != 2 { return vec![]; }
+    let mut channels: Vec<char> = list.iter().filter_map(|d| Some(d.pos?.0)).collect();
+    channels.sort();
+    channels.dedup();
+    let (a, b) = (&used[0].slot, &used[1].slot);
+    if pos[0].0 == pos[1].0 && channels.len() > 1 {
+        return vec![Hint { text: trf("Both memory modules sit in channel {} ({} and {}), so the memory runs in single channel at about half the bandwidth. Move one of them to the other channel. The motherboard manual shows which slot.", &[&pos[0].0, a, b]), command: None }];
+    }
+    // The last slot in each channel ends the trace; most boards want two modules there.
+    let last = |c: char| list.iter().filter_map(|d| d.pos).filter(|p| p.0 == c).map(|p| p.1).max();
+    let best: Vec<String> = pos.iter().filter_map(|p| last(p.0).map(|n| format!("{}{n}", p.0))).collect();
+    if pos.iter().zip(&best).any(|(p, b)| format!("{}{}", p.0, p.1) != *b) {
+        return vec![Hint { text: trf("The memory modules sit in {} and {}. Most motherboards recommend {} and {} for two modules, which gives more stable memory, especially at high speeds. Check the motherboard manual.", &[a, b, &best[0], &best[1]]), command: None }];
+    }
+    vec![]
+}
+
 /// Missing drivers. Empty when all is well, so the user is not nagged.
 pub fn hints() -> Vec<Hint> {
     let virtual_machine = read(path("/proc/cpuinfo")).is_some_and(|c| c.lines()
@@ -931,6 +964,7 @@ pub fn hints() -> Vec<Hint> {
             out.push(Hint { text: trf("No network driver is loaded for {}.", &[&name]), command: None });
         }
     }
+    out.extend(memory_hints());
     // Laptops rarely expose such a chip, so only desktops get this one.
     let battery = dir(path("/sys/class/power_supply")).iter().any(|p| name(p).starts_with("BAT"));
     let board_chip = dir(path("/sys/class/hwmon")).iter().filter_map(|p| read(p.join("name")))
@@ -950,6 +984,13 @@ pub fn hints() -> Vec<Hint> {
 #[cfg(test)]
 mod test {
     use super::*;
+    #[test]
+    fn board_slot_names() {
+        let s = |l: &str, b: &str| board_slot(Some(&l.to_string()), Some(&b.to_string()));
+        assert_eq!(s("DIMM 1", "P0 CHANNEL A"), Some(('A', 2)));
+        assert_eq!(s("DIMM 0", "P0 CHANNEL B"), Some(('B', 1)));
+        assert_eq!(s("ChannelA-DIMM0", "BANK 0"), None);
+    }
     #[test]
     fn lists() {
         assert_eq!(count_in_list("0-7,16"), 9);

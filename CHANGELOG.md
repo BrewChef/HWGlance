@@ -1,3 +1,8 @@
+## 0.5.1
+
+- Memory slots carry the names printed on the board, such as A2 and B2
+- A hint when two memory modules share a channel, or sit in other slots than most boards recommend
+
 ## 0.5.0
 
 - Memory slots are listed under the motherboard, with the module in each slot
