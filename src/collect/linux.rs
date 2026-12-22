@@ -475,6 +475,18 @@ fn link(p: &Path) -> Option<String> {
     Some(match max { Some(m) if m != now => trf("{} now (max {})", &[&now, &m]), _ => now })
 }
 
+/// Live values for every NVIDIA card. One call serves both the sensors and the Usage page.
+const NVIDIA_LIVE: &str = "name,temperature.gpu,utilization.gpu,power.draw,fan.speed,memory.used,clocks.gr,memory.total";
+
+fn nvidia_live() -> Vec<Vec<String>> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<Vec<String>>)>> = std::sync::Mutex::new(None);
+    let Ok(mut c) = CACHE.lock() else { return nvidia_smi(NVIDIA_LIVE) };
+    if let Some((t, v)) = c.as_ref() && t.elapsed().as_millis() < 800 { return v.clone(); }
+    let v = nvidia_smi(NVIDIA_LIVE);
+    *c = Some((std::time::Instant::now(), v.clone()));
+    v
+}
+
 fn nvidia_smi(fields: &str) -> Vec<Vec<String>> {
     if !path("/proc/driver/nvidia").exists() { return vec![]; }
     std::process::Command::new("nvidia-smi")
@@ -876,7 +888,8 @@ impl Sensors {
                 new(&g, "Graphics memory in use", v / (1u64 << 30) as f64, "GiB", None);
             }
         }
-        for r in nvidia_smi("name,temperature.gpu,utilization.gpu,power.draw,fan.speed,memory.used,clocks.gr") {
+        if let Some(w) = crate::elevate::cpu_power() { new("Processor", "Power", w, "W", None); }
+        for r in nvidia_live() {
             let g = format!("{}: {}", tr("Graphics"), r[0]);
             for (i, n, e, s) in [(1, "Temperature", "°C", 1.0), (2, "Load", "%", 1.0), (3, "Power", "W", 1.0),
                 (4, "Fan", "%", 1.0), (5, "Graphics memory in use", "GiB", 1024.0), (6, "Clock speed", "MHz", 1.0)] {
@@ -915,6 +928,153 @@ impl Sensors {
             }
         }
         out.extend(frequencies);
+    }
+}
+
+// ───────────────────────── Usage ─────────────────────────
+
+/// Byte counters from the previous second, to turn them into rates.
+#[derive(Default)]
+pub struct Usage {
+    disks: HashMap<String, (u64, u64)>,
+    nets: HashMap<String, (u64, u64)>,
+    procs: HashMap<u32, u64>,
+    cpu_total: u64,
+    last: Option<std::time::Instant>,
+}
+
+impl Usage {
+    /// Reading every process costs a little, so it is done only while the page is shown.
+    pub fn read(&mut self, processes: bool) -> UsageSnapshot {
+        let now = std::time::Instant::now();
+        let secs = self.last.map(|t| now.duration_since(t).as_secs_f64()).filter(|s| *s > 0.05);
+        self.last = Some(now);
+        let m = meminfo();
+        let g = |k: &str| m.get(k).copied().unwrap_or(0);
+        let mut u = UsageSnapshot {
+            mem_total: g("MemTotal"),
+            mem_used: g("MemTotal").saturating_sub(g("MemAvailable")),
+            mem_cache: (g("Cached") + g("Buffers") + g("SReclaimable")).saturating_sub(g("Shmem")),
+            mem_free: g("MemFree"),
+            swap_total: g("SwapTotal"),
+            swap_used: g("SwapTotal").saturating_sub(g("SwapFree")),
+            ..Default::default()
+        };
+        // Disks: sectors of 512 bytes, whole disks only.
+        let wanted: Vec<String> = dir(path("/sys/block")).iter().map(|p| name(p))
+            .filter(|n| !["loop", "ram", "zram", "dm-", "md", "nbd", "sr"].iter().any(|x| n.starts_with(x))).collect();
+        for l in read(path("/proc/diskstats")).unwrap_or_default().lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 10 || !wanted.iter().any(|w| w == f[2]) { continue; }
+            let (r, w) = (f[5].parse::<u64>().unwrap_or(0) * 512, f[9].parse::<u64>().unwrap_or(0) * 512);
+            let before = self.disks.insert(f[2].to_string(), (r, w));
+            let model = read(path(&format!("/sys/block/{}/device/model", f[2])));
+            let label = model.as_deref().map(|m| disk_maker(m).unwrap_or(m.to_string())).unwrap_or_default();
+            let (rr, ww) = match (before, secs) {
+                (Some((pr, pw)), Some(s)) => (r.saturating_sub(pr) as f64 / s, w.saturating_sub(pw) as f64 / s),
+                _ => (0.0, 0.0),
+            };
+            u.disks.push(DiskIo { name: format!("{} {label}", f[2]).trim().to_string(), read: rr, write: ww });
+        }
+        let mut seen = vec![];
+        for l in read(path("/proc/mounts")).unwrap_or_default().lines() {
+            let mut d = l.split(' ');
+            let (Some(dev), Some(mp)) = (d.next(), d.next()) else { continue };
+            if !dev.starts_with("/dev/") || mp.starts_with("/snap") || mp.starts_with("/var/snap") || seen.contains(&dev) { continue; }
+            seen.push(dev);
+            let mp = mp.replace("\\040", " ");
+            if let Some((t, f)) = fs_space(&mp).filter(|(t, _)| *t > 1 << 30) { u.filesystems.push((mp, t, f)); }
+        }
+        for l in read(path("/proc/net/dev")).unwrap_or_default().lines().skip(2) {
+            let Some((n, rest)) = l.split_once(':') else { continue };
+            let n = n.trim();
+            if !path(&format!("/sys/class/net/{n}/device")).exists() { continue; }
+            let f: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if f.len() < 9 { continue; }
+            let before = self.nets.insert(n.to_string(), (f[0], f[8]));
+            let (d, up) = match (before, secs) {
+                (Some((pd, pu)), Some(s)) => (f[0].saturating_sub(pd) as f64 / s, f[8].saturating_sub(pu) as f64 / s),
+                _ => (0.0, 0.0),
+            };
+            u.nets.push(NetIo { name: n.to_string(), down: d, up });
+        }
+        for p in pci_list().iter().filter(|p| p.class >> 16 == 3) {
+            if let Some(t) = read_num::<u64>(p.path.join("mem_info_vram_total")) {
+                u.vram_total.push((format!("{} ({})", tr("Graphics"), p.driver().unwrap_or_default()), t));
+            }
+        }
+        for r in nvidia_live() {
+            if let (Some(n), Some(t)) = (r.first(), r.get(7).and_then(|t| t.parse::<u64>().ok())) {
+                u.vram_total.push((format!("{}: {n}", tr("Graphics")), t << 20));
+            }
+        }
+        if processes { u.processes = self.processes(); }
+        u
+    }
+
+    fn processes(&mut self) -> Vec<Process> {
+        let total: u64 = read(path("/proc/stat")).and_then(|s| s.lines().next().map(|l|
+            l.split_whitespace().skip(1).take(8).filter_map(|x| x.parse::<u64>().ok()).sum())).unwrap_or(0);
+        let dt = total.saturating_sub(self.cpu_total);
+        self.cpu_total = total;
+        // SAFETY: sysconf has no preconditions.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+        let mut seen = HashMap::new();
+        let mut out = vec![];
+        for p in dir(path("/proc")) {
+            let Ok(pid) = name(&p).parse::<u32>() else { continue };
+            let Some(stat) = read(p.join("stat")) else { continue };
+            let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+            let comm = head.split_once('(').map(|x| x.1).unwrap_or("").to_string();
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let ticks = f.get(11).zip(f.get(12)).and_then(|(a, b)| Some(a.parse::<u64>().ok()? + b.parse::<u64>().ok()?)).unwrap_or(0);
+            let rss = read(p.join("statm")).and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * page;
+            let cpu = match self.procs.get(&pid) {
+                Some(prev) if dt > 0 => ticks.saturating_sub(*prev) as f64 / dt as f64 * 100.0,
+                _ => 0.0,
+            };
+            seen.insert(pid, ticks);
+            if rss > 0 { out.push(Process { name: comm, cpu, memory: rss }); }
+        }
+        self.procs = seen;
+        out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
+        out.truncate(5);
+        out
+    }
+}
+
+/// Runs as root when started through pkexec. Reads only the processor's energy counters,
+/// takes no input from the window and stops when the window closes its end of the pipe.
+pub fn helper() {
+    use std::io::{Read, Write};
+    std::thread::spawn(|| {
+        let mut b = [0u8; 64];
+        loop {
+            if matches!(std::io::stdin().read(&mut b), Ok(0) | Err(_)) { std::process::exit(0); }
+        }
+    });
+    let zones: Vec<(String, PathBuf)> = dir(path("/sys/class/powercap")).into_iter()
+        .filter(|p| { let n = name(p); n.matches(':').count() == 1 && read(p.join("energy_uj")).is_some() })
+        .filter_map(|p| Some((read(p.join("name"))?, p))).collect();
+    let mut out = std::io::stdout();
+    if zones.is_empty() {
+        let _ = writeln!(out, "error Not-available-on-this-machine");
+        return;
+    }
+    let mut prev: HashMap<String, (std::time::Instant, u64)> = HashMap::new();
+    loop {
+        for (n, p) in &zones {
+            let (Some(e), max) = (read_num::<u64>(p.join("energy_uj")), read_num::<u64>(p.join("max_energy_range_uj"))) else { continue };
+            let now = std::time::Instant::now();
+            if let Some((t, pe)) = prev.insert(n.clone(), (now, e)) {
+                // The counter wraps around at max_energy_range_uj.
+                let d = if e >= pe { e - pe } else { max.unwrap_or(0).saturating_sub(pe) + e };
+                let w = d as f64 / 1e6 / now.duration_since(t).as_secs_f64();
+                if writeln!(out, "power {n} {w:.2}").is_err() { std::process::exit(0); }
+            }
+        }
+        let _ = out.flush();
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 

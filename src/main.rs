@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod collect;
+mod elevate;
 mod lang;
 mod model;
 mod report;
@@ -20,6 +21,10 @@ const HELP: &str = "HWGlance - a tidy overview of your hardware
   --version                print the version number";
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--helper") {
+        collect::helper();
+        return;
+    }
     lang::set(lang::detect());
     let mut flags = vec![];
     let mut args = std::env::args().skip(1);

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Lets HWGlance start its small read-only helper as root, after asking for the password. -->
+<policyconfig>
+  <vendor>HWGlance</vendor>
+  <vendor_url>https://github.com/BrewChef/HWGlance</vendor_url>
+  <icon_name>hwglance</icon_name>
+  <action id="io.github.brewchef.hwglance.read-sensors">
+    <description>Read protected sensor values</description>
+    <description xml:lang="nb">Les beskyttede sensorverdier</description>
+    <message>HWGlance wants to read sensor values that need administrator rights, such as the processor's power use.</message>
+    <message xml:lang="nb">HWGlance vil lese sensorverdier som krever administrator, som prosessorens strømforbruk.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/hwglance</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--helper</annotate>
+  </action>
+</policyconfig>

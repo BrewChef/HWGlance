@@ -2,7 +2,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{SelfUsage, Sensors, clock, collect, hints, uptime};
+pub use linux::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
 
 #[cfg(not(target_os = "linux"))]
 mod other {
@@ -24,6 +24,14 @@ mod other {
     pub fn clock() -> Option<(String, String)> {
         None
     }
+    pub fn helper() {}
+    #[derive(Default)]
+    pub struct Usage;
+    impl Usage {
+        pub fn read(&mut self, _processes: bool) -> UsageSnapshot {
+            UsageSnapshot::default()
+        }
+    }
     #[derive(Default)]
     pub struct SelfUsage;
     impl SelfUsage {
@@ -40,4 +48,4 @@ mod other {
     }
 }
 #[cfg(not(target_os = "linux"))]
-pub use other::{SelfUsage, Sensors, clock, collect, hints, uptime};
+pub use other::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};

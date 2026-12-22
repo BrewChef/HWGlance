@@ -12,6 +12,7 @@ install -Dm644 icon.svg "$d/usr/share/icons/hicolor/scalable/apps/hwglance.svg"
 for s in 16 24 32 48 64 128; do
   install -Dm644 "packaging/icons/$s.png" "$d/usr/share/icons/hicolor/${s}x$s/apps/hwglance.png"
 done
+install -Dm644 packaging/io.github.brewchef.hwglance.policy "$d/usr/share/polkit-1/actions/io.github.brewchef.hwglance.policy"
 install -Dm644 LICENSE "$d/usr/share/doc/hwglance/copyright"
 mkdir "$d/DEBIAN"
 # maskinblikk was the name up to 0.3.0
@@ -25,6 +26,7 @@ Section: utils
 Priority: optional
 Conflicts: maskinblikk
 Replaces: maskinblikk
+Recommends: pkexec
 Depends: libc6 (>= 2.39), libgcc-s1, libgl1, libegl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1
 Description: A tidy overview of your hardware, with live sensors
  Shows processor, motherboard, memory, graphics, disks, network and sensors.

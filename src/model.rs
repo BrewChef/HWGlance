@@ -107,3 +107,44 @@ pub fn gb(byte: u64) -> String {
 
 pub const THREAD_LOAD: &str = "Load per thread";
 pub const THREAD_FREQ: &str = "Frequency per thread";
+
+/// What the machine is doing right now, for the Usage page.
+#[derive(Clone, Default)]
+pub struct UsageSnapshot {
+    pub mem_total: u64,
+    pub mem_used: u64,
+    pub mem_cache: u64,
+    pub mem_free: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub disks: Vec<DiskIo>,
+    /// Mount point, total and free bytes.
+    pub filesystems: Vec<(String, u64, u64)>,
+    pub nets: Vec<NetIo>,
+    pub processes: Vec<Process>,
+    /// Sensor group of each graphics card and its total memory.
+    pub vram_total: Vec<(String, u64)>,
+}
+
+#[derive(Clone)]
+pub struct DiskIo {
+    pub name: String,
+    /// Bytes per second.
+    pub read: f64,
+    pub write: f64,
+}
+
+#[derive(Clone)]
+pub struct NetIo {
+    pub name: String,
+    pub down: f64,
+    pub up: f64,
+}
+
+#[derive(Clone)]
+pub struct Process {
+    pub name: String,
+    /// Share of the whole processor.
+    pub cpu: f64,
+    pub memory: u64,
+}

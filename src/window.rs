@@ -1,6 +1,9 @@
 use crate::lang::{self, dec, tr, trf};
-use crate::{collect, model::*, report, update};
+use crate::{collect, elevate, model::*, report, update};
 use eframe::egui::{self, Color32, RichText};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -11,11 +14,14 @@ const HOT: Color32 = Color32::from_rgb(240, 95, 85);
 enum Message {
     Hardware(Vec<Section>),
     NewRelease(update::Release),
-    Pulse { sensors: Vec<Reading>, uptime: Option<String>, own: Option<(u64, f64)>, hints: Vec<Hint> },
+    Pulse { sensors: Vec<Reading>, uptime: Option<String>, own: Option<(u64, f64)>, hints: Vec<Hint>, usage: UsageSnapshot },
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Overview, Sensors, Section(usize), Device(usize, usize) }
+enum Page { Overview, Usage, Sensors, Section(usize), Device(usize, usize) }
+
+/// Seconds of history behind each small graph.
+const HISTORY: usize = 60;
 
 struct Row { a: Reading, min: f64, max: f64, sum: f64, n: u32, fresh: bool }
 
@@ -32,6 +38,10 @@ struct App {
     new_release: Option<update::Release>,
     /// Wakes the worker so a language change shows at once.
     wake: Sender<()>,
+    usage: UsageSnapshot,
+    history: HashMap<String, VecDeque<f64>>,
+    /// Processes are only read while the Usage page is open.
+    want_processes: Arc<AtomicBool>,
 }
 
 pub fn start(network: bool) -> eframe::Result {
@@ -52,6 +62,8 @@ pub fn start(network: bool) -> eframe::Result {
         let (tx, rx) = channel();
         let (wake, woken) = channel();
         let ctx = cc.egui_ctx.clone();
+        let want_processes = Arc::new(AtomicBool::new(false));
+        let want = want_processes.clone();
         if network {
             let (tx, ctx) = (tx.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -70,18 +82,22 @@ pub fn start(network: bool) -> eframe::Result {
             let mut language = lang::get();
             let mut own = collect::SelfUsage::default();
             own.read();
+            let mut usage = collect::Usage::default();
+            usage.read(false);
             loop {
                 let _ = woken.recv_timeout(Duration::from_secs(1));
                 if lang::get() != language {
                     language = lang::get();
                     if tx.send(Message::Hardware(collect::collect())).is_err() { return; }
                 }
-                if tx.send(Message::Pulse { sensors: s.read(), uptime: collect::uptime(), own: own.read(), hints: collect::hints() }).is_err() { return; }
+                if tx.send(Message::Pulse { sensors: s.read(), uptime: collect::uptime(), own: own.read(), hints: collect::hints(),
+                    usage: usage.read(want.load(Ordering::Relaxed)) }).is_err() { return; }
                 ctx.request_repaint();
             }
         });
         Ok(Box::new(App { rx, hw: vec![], rows: vec![], page: Page::Overview, show_private: false,
-            search: String::new(), status: String::new(), own: None, hints: vec![], new_release: None, wake }))
+            search: String::new(), status: String::new(), own: None, hints: vec![], new_release: None, wake,
+            usage: UsageSnapshot::default(), history: HashMap::new(), want_processes }))
     }))
 }
 
@@ -100,10 +116,12 @@ impl App {
                     if !valid { self.page = Page::Overview; }
                 }
                 Message::NewRelease(n) => self.new_release = Some(n),
-                Message::Pulse { sensors: v, uptime, own, hints } =>
+                Message::Pulse { sensors: v, uptime, own, hints, usage } =>
  {
                     self.own = own;
                     self.hints = hints;
+                    self.remember(&v, &usage);
+                    self.usage = usage;
                     let fields = self.hw.iter_mut().flat_map(|s| &mut s.devices).flat_map(|e| &mut e.fields);
                     if let (Some(f), Some(o)) = (fields.into_iter().find(|f| f.name == tr("Uptime")), uptime) { f.value = o; }
                     self.rows.iter_mut().for_each(|r| r.fresh = false);
@@ -250,6 +268,129 @@ impl App {
         }
     }
 
+    fn remember(&mut self, readings: &[Reading], u: &UsageSnapshot) {
+        let mut push = |k: String, v: f64| {
+            let h = self.history.entry(k).or_default();
+            if h.len() >= HISTORY { h.pop_front(); }
+            h.push_back(v);
+        };
+        for r in readings.iter().filter(|r| r.name == tr("Load") || r.group == tr("Load") && r.name == tr("Processor")) {
+            push(r.group.clone(), r.value);
+        }
+        push("net".into(), u.nets.iter().map(|n| n.down + n.up).sum());
+        push("disk".into(), u.disks.iter().map(|d| d.read + d.write).sum());
+    }
+
+    fn reading(&self, group: &str, name: &str) -> Option<&Reading> {
+        self.rows.iter().map(|r| &r.a).find(|a| a.group == group && a.name == name)
+    }
+
+    fn usage_page(&self, ui: &mut egui::Ui) {
+        ui.heading(tr("Usage"));
+        ui.add_space(8.0);
+        let u = self.usage.clone();
+        let cpu_extra = self.cpu_extra();
+        let gpus: Vec<String> = self.rows.iter().map(|r| r.a.group.clone())
+            .filter(|g| g.starts_with(tr("Graphics")) && self.reading(g, tr("Load")).is_some())
+            .fold(vec![], |mut v, g| { if !v.contains(&g) { v.push(g); } v });
+        type Card<'a> = (String, String, Box<dyn FnOnce(&mut egui::Ui) + 'a>);
+        let mut cards: Vec<Card> = vec![(tr("Processor").into(), cpu_extra, Box::new(move |ui| self.cpu_card(ui)))];
+        for g in gpus {
+            let t = self.rows.iter().filter(|r| r.a.group == g && r.a.unit == "°C").map(|r| r.a.value).reduce(f64::max);
+            let w = self.reading(&g, tr("Power")).map(|r| r.format(r.value));
+            let extra = [t.map(|t| format!("{} °C", fmt1(t))), w].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let title = g.strip_prefix(&format!("{}: ", tr("Graphics"))).unwrap_or(&g).to_string();
+            let u = u.clone();
+            cards.push((title, extra, Box::new(move |ui| self.gpu_card(ui, &g, &u))));
+        }
+        let (d, n) = (self.history.get("disk"), self.history.get("net"));
+        let (u1, u2, u3, u4) = (u.clone(), u.clone(), u.clone(), u.clone());
+        cards.push((tr("Memory").into(), gib(u.mem_total), Box::new(move |ui| memory_card(ui, &u1))));
+        cards.push((tr("Disks").into(), tr("read / write").into(), Box::new(move |ui| disk_card(ui, &u2, d))));
+        cards.push((tr("Network").into(), String::new(), Box::new(move |ui| net_card(ui, &u3, n))));
+        cards.push((tr("Most active").into(), tr("CPU · memory").into(), Box::new(move |ui| process_card(ui, &u4))));
+        // As many columns as fit; cards are dealt out left to right.
+        let columns = ((ui.available_width() + 12.0) / 312.0).floor().max(1.0) as usize;
+        let mut dealt: Vec<Vec<Card>> = (0..columns).map(|_| vec![]).collect();
+        for (i, c) in cards.into_iter().enumerate() { dealt[i % columns].push(c); }
+        ui.columns(columns, |cols| {
+            for (col, cards) in cols.iter_mut().zip(dealt) {
+                for (title, extra, body) in cards {
+                    card(col, &title, &extra, body);
+                    col.add_space(4.0);
+                }
+            }
+        });
+    }
+
+    fn cpu_extra(&self) -> String {
+        self.rows.iter().filter(|r| r.a.group.starts_with(tr("Processor")) && r.a.unit == "°C")
+            .max_by_key(|r| is_main_probe(&r.a.name)).map(|r| format!("{} °C", fmt1(r.a.value))).unwrap_or_default()
+    }
+
+    fn cpu_card(&self, ui: &mut egui::Ui) {
+        let total = self.reading(tr("Load"), tr("Processor")).map(|r| r.value).unwrap_or(0.0);
+        big_value(ui, &format!("{} %", fmt0(total)));
+        bar(ui, total / 100.0, load_color(total));
+        spark(ui, self.history.get(tr("Load")), 100.0, load_color(total));
+        let threads: Vec<f64> = self.rows.iter().filter(|r| r.a.group == tr(THREAD_LOAD)).map(|r| r.a.value).collect();
+        if !threads.is_empty() {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+            let w = rect.width() / threads.len() as f32;
+            for (i, v) in threads.iter().enumerate() {
+                let x = rect.left() + i as f32 * w;
+                let r = egui::Rect::from_min_max(egui::pos2(x + 1.0, rect.top()), egui::pos2(x + w - 1.0, rect.bottom()));
+                ui.painter().rect_filled(r, 2.0, Color32::from_gray(50));
+                let h = r.height() * (*v as f32 / 100.0).clamp(0.0, 1.0);
+                ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - h), r.max), 2.0, load_color(*v));
+            }
+        }
+        let freq: Vec<f64> = self.rows.iter().filter(|r| r.a.group == tr(THREAD_FREQ)).map(|r| r.a.value).collect();
+        let mut line = trf("{} threads", &[&threads.len().max(freq.len())]);
+        if !freq.is_empty() {
+            line += &trf(" · {} GHz average", &[&fmt2(freq.iter().sum::<f64>() / freq.len() as f64 / 1000.0)]);
+        }
+        ui.weak(line);
+        let state = elevate::state();
+        ui.horizontal(|ui| {
+            ui.label(tr("Power"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(w) = elevate::cpu_power() {
+                    ui.label(format!("{} W", fmt1(w)));
+                } else if state == elevate::State::Asking || state == elevate::State::On {
+                    ui.weak(tr("Waiting…"));
+                } else {
+                    let tip = tr("Asks for the administrator password. Only a small helper runs with administrator rights, and it stops when HWGlance closes.");
+                    if ui.small_button(tr("Show")).on_hover_text(tip).clicked() {
+                        let ctx = ui.ctx().clone();
+                        elevate::start(move || ctx.request_repaint());
+                    }
+                    ui.weak(tr("Requires administrator"));
+                }
+            });
+        });
+        if let elevate::State::Failed(why) = state { ui.weak(why); }
+    }
+
+    fn gpu_card(&self, ui: &mut egui::Ui, g: &str, u: &UsageSnapshot) {
+        let load = self.reading(g, tr("Load")).map(|r| r.value).unwrap_or(0.0);
+        big_value(ui, &format!("{} %", fmt0(load)));
+        bar(ui, load / 100.0, load_color(load));
+        spark(ui, self.history.get(g), 100.0, load_color(load));
+        let used = self.reading(g, tr("Graphics memory in use")).map(|r| r.value * (1u64 << 30) as f64);
+        let total = u.vram_total.iter().find(|(n, _)| n == g).map(|(_, t)| *t as f64);
+        if let Some(used) = used {
+            row(ui, tr("Graphics memory"), &match total {
+                Some(t) => format!("{} / {}", gib(used as u64), gib(t as u64)),
+                None => gib(used as u64),
+            });
+            if let Some(t) = total {
+                let share = used / t * 100.0;
+                bar(ui, share / 100.0, load_color(share));
+            }
+        }
+    }
+
     fn language_menu(&mut self, ui: &mut egui::Ui) {
         let before = lang::get();
         let mut choice = before;
@@ -270,6 +411,7 @@ impl App {
         ui.add_space(4.0);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.selectable_value(&mut self.page, Page::Overview, tr("Overview"));
+            ui.selectable_value(&mut self.page, Page::Usage, tr("Usage"));
             ui.selectable_value(&mut self.page, Page::Sensors, tr("Sensors"));
             ui.separator();
             let search = self.search.to_lowercase();
@@ -316,6 +458,7 @@ fn color(a: &Reading, v: f64) -> Color32 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.receive();
+        self.want_processes.store(self.page == Page::Usage, Ordering::Relaxed);
         egui::Panel::bottom("bottom").show(ui, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
@@ -343,9 +486,10 @@ impl eframe::App for App {
         egui::Panel::left("menu").default_size(290.0).min_size(180.0).show(ui, |ui| self.menu(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).id_salt(match self.page {
-                Page::Overview => (0, 0), Page::Sensors => (1, 0), Page::Section(i) => (2, i), Page::Device(i, j) => (3 + i, j),
+                Page::Overview => (0, 0), Page::Usage => (9, 0), Page::Sensors => (1, 0), Page::Section(i) => (2, i), Page::Device(i, j) => (3 + i, j),
             }).show(ui, |ui| match self.page {
                 Page::Overview => self.overview(ui),
+                Page::Usage => self.usage_page(ui),
                 Page::Sensors => self.sensor_page(ui),
                 Page::Section(i) => {
                     let s = &self.hw[i];
@@ -366,5 +510,106 @@ impl eframe::App for App {
                 }
             });
         });
+    }
+}
+
+fn fmt0(v: f64) -> String { format!("{v:.0}") }
+fn fmt1(v: f64) -> String { format!("{v:.1}").replace('.', dec()) }
+fn fmt2(v: f64) -> String { format!("{v:.2}").replace('.', dec()) }
+
+/// Bytes per second, readable at a glance.
+fn rate(b: f64) -> String {
+    if b >= 1e9 { format!("{} GB/s", fmt1(b / 1e9)) }
+    else if b >= 1e6 { format!("{} MB/s", fmt1(b / 1e6)) }
+    else { format!("{} kB/s", fmt0(b / 1e3)) }
+}
+
+fn load_color(percent: f64) -> Color32 {
+    if percent >= 90.0 { HOT } else if percent >= 75.0 { WARM } else { ACCENT }
+}
+
+fn card(ui: &mut egui::Ui, title: &str, extra: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).inner_margin(12.0).corner_radius(10.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(extra);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(title).color(ACCENT).strong()).truncate());
+                });
+            });
+        });
+        body(ui);
+    });
+}
+
+fn big_value(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(26.0).strong());
+}
+
+fn bar(ui: &mut egui::Ui, fraction: f64, color: Color32) {
+    ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32).desired_height(8.0).fill(color));
+}
+
+fn row(ui: &mut egui::Ui, left: &str, right: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.label(left);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(right); });
+    }).response
+}
+
+/// The last minute as a small line. `max` 0 scales to the highest value in view.
+fn spark(ui: &mut egui::Ui, data: Option<&VecDeque<f64>>, max: f64, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, Color32::from_gray(32));
+    let Some(d) = data.filter(|d| d.len() > 1) else { return };
+    let top = if max > 0.0 { max } else { d.iter().copied().fold(1.0, f64::max) };
+    let step = rect.width() / (HISTORY - 1) as f32;
+    let start = HISTORY - d.len();
+    let points: Vec<egui::Pos2> = d.iter().enumerate().map(|(i, v)| egui::pos2(
+        rect.left() + (start + i) as f32 * step,
+        rect.bottom() - 2.0 - (rect.height() - 4.0) * (*v / top).clamp(0.0, 1.0) as f32)).collect();
+    ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+}
+
+fn memory_card(ui: &mut egui::Ui, u: &UsageSnapshot) {
+    let t = u.mem_total.max(1) as f64;
+    big_value(ui, &format!("{} %", fmt0(u.mem_used as f64 / t * 100.0)));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, Color32::from_gray(50));
+    let used_w = rect.width() * (u.mem_used as f64 / t) as f32;
+    let cache_w = (rect.width() * (u.mem_cache as f64 / t) as f32).min(rect.width() - used_w);
+    ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(used_w, rect.height())), 4.0, ACCENT);
+    ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(used_w, 0.0), egui::vec2(cache_w, rect.height())), 0.0, Color32::from_rgb(28, 92, 84));
+    row(ui, tr("In use"), &gib(u.mem_used));
+    row(ui, tr("Cache"), &gib(u.mem_cache))
+        .on_hover_text(tr("Files kept in memory to speed things up. Freed automatically when programs need the memory."));
+    row(ui, tr("Free"), &gib(u.mem_free));
+    if u.swap_total > 0 { row(ui, tr("Swap"), &format!("{} / {}", gib(u.swap_used), gib(u.swap_total))); }
+}
+
+fn disk_card(ui: &mut egui::Ui, u: &UsageSnapshot, history: Option<&VecDeque<f64>>) {
+    for d in &u.disks { row(ui, &d.name, &format!("{} / {}", rate(d.read), rate(d.write))); }
+    spark(ui, history, 0.0, ACCENT);
+    for (mp, total, free) in &u.filesystems {
+        let used = total.saturating_sub(*free) as f64 / (*total).max(1) as f64 * 100.0;
+        row(ui, mp, &trf("{} of {} used", &[&gib(total - free), &gib(*total)]));
+        bar(ui, used / 100.0, load_color(used));
+    }
+}
+
+fn net_card(ui: &mut egui::Ui, u: &UsageSnapshot, history: Option<&VecDeque<f64>>) {
+    for n in &u.nets {
+        ui.weak(&n.name);
+        row(ui, tr("Down"), &rate(n.down));
+        row(ui, tr("Up"), &rate(n.up));
+    }
+    spark(ui, history, 0.0, ACCENT);
+}
+
+fn process_card(ui: &mut egui::Ui, u: &UsageSnapshot) {
+    if u.processes.is_empty() { ui.weak(tr("Measuring…")); return; }
+    for p in &u.processes {
+        row(ui, &p.name, &format!("{} % · {}", fmt1(p.cpu), gib(p.memory)));
     }
 }

@@ -24,7 +24,9 @@ Start it from the menu, or run it in a terminal, which also works over SSH:
 
 `--html` and `--json` print a report. Serial numbers, IP and MAC addresses are hidden unless you add `--show-private`.
 
-No root access is needed. If a driver is missing, the overview says so and suggests a fix.
+The Usage page shows what the machine is doing right now: processor, graphics, memory, disks, network and the most active programs.
+
+No root access is needed. A few values, such as the processor's power use, need administrator rights. HWGlance marks them, and a button asks for your password through the system's own dialog. Only a small helper then runs as administrator: it reads a fixed list of values, takes no instructions from the window and stops when HWGlance closes. This needs `pkexec`, which the package recommends. If a driver is missing, the overview says so and suggests a fix.
 `modprobe` lasts until the next restart. To make it permanent, put the module name in a file, for example:
 
     echo nct6775 | sudo tee /etc/modules-load.d/nct6775.conf

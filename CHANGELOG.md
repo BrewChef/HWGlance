@@ -1,3 +1,9 @@
+## 0.6.0
+
+- New Usage page: processor, graphics, memory, disks, network and the most active programs, with the last minute as small graphs
+- Values that need administrator rights are marked, with a button that asks for the password. Only a small read-only helper runs as administrator, and it stops when HWGlance closes
+- First such value: the processor's power use
+
 ## 0.5.1
 
 - Memory slots carry the names printed on the board, such as A2 and B2
