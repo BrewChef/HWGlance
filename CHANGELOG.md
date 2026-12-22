@@ -1,3 +1,9 @@
+## 0.4.1
+
+- Copy buttons now put the command on the clipboard
+- The new-version link opens in the browser
+- Works with screen readers
+
 ## 0.4.0
 
 - New name: HWGlance (previously Maskinblikk). The new package replaces the old one

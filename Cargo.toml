@@ -1,13 +1,13 @@
 [package]
 name = "hwglance"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "A tidy overview of your hardware, with live sensors"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/BrewChef/hwglance"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "clipboard", "links", "accesskit"] }
 pci-ids = "0.2"
 usb-ids = "1"
 if-addrs = "0.13"
