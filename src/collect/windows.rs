@@ -226,10 +226,9 @@ fn motherboard() -> Section {
 }
 
 fn memory() -> Section {
-    let mut sys = System::new();
-    sys.refresh_memory();
+    let total = System::new().ok().map(|mut sys| { sys.refresh_memory(); sys.total_memory() }).unwrap_or(0);
     let mut e = Device::new("Memory");
-    e.add("Available to the system", gib(sys.total_memory()));
+    e.add("Available to the system", gib(total));
     let (list, count, _) = modules();
     let mut devices = vec![];
     let (mut installed, mut kind, mut speed) = (0u64, String::new(), String::new());
@@ -261,7 +260,7 @@ fn memory() -> Section {
         e.add("Slots in use", trf("{} of {}", &[&used, &total_slots]));
         trf("{} {}{} ({} of {} slots)", &[&gib_whole(installed), &kind, &speed, &used, &total_slots])
     } else {
-        gib(sys.total_memory())
+        gib(total)
     };
     devices.insert(0, e);
     Section { name: tr("Memory").into(), summary, devices }
@@ -495,45 +494,40 @@ pub fn hints() -> Vec<Hint> {
 // ───────────────────────── Live values ─────────────────────────
 
 /// The app's own usage: (memory in bytes, percent of the whole CPU).
+#[derive(Default)]
 pub struct SelfUsage {
-    sys: System,
-}
-
-impl Default for SelfUsage {
-    fn default() -> Self {
-        Self { sys: System::new() }
-    }
+    sys: Option<System>,
 }
 
 impl SelfUsage {
     pub fn read(&mut self) -> Option<(u64, f64)> {
         let pid = sysinfo::get_current_pid().ok()?;
-        self.sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-        let p = self.sys.process(pid)?;
+        if self.sys.is_none() { self.sys = System::new().ok(); }
+        let sys = self.sys.as_mut()?;
+        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        let p = sys.process(pid)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         Some((p.memory(), p.cpu_usage() as f64 / cores))
     }
 }
 
+#[derive(Default)]
 pub struct Sensors {
-    sys: System,
-}
-
-impl Default for Sensors {
-    fn default() -> Self {
-        Self { sys: System::new() }
-    }
+    sys: Option<System>,
 }
 
 impl Sensors {
     pub fn read(&mut self) -> Vec<Reading> {
-        self.sys.refresh_cpu_usage();
-        self.sys.refresh_cpu_frequency();
-        self.sys.refresh_memory();
+        if self.sys.is_none() { self.sys = System::new().ok(); }
+        let Some(sys) = self.sys.as_mut() else { return vec![] };
+        sys.refresh_cpu_usage();
+        sys.refresh_cpu_frequency();
+        sys.refresh_memory();
+        let sys = &*sys;
         let mut out = vec![];
         let mut new = |g: &str, n: String, v: f64, unit: &'static str| out.push(Reading { group: tr(g).into(), name: n, value: v, unit, limit: None });
-        new("Load", tr("Processor").into(), self.sys.global_cpu_usage() as f64, "%");
-        let (t, a) = (self.sys.total_memory(), self.sys.available_memory());
+        new("Load", tr("Processor").into(), sys.global_cpu_usage() as f64, "%");
+        let (t, a) = (sys.total_memory(), sys.available_memory());
         if t > 0 {
             new("Load", tr("Memory").into(), t.saturating_sub(a) as f64 / t as f64 * 100.0, "%");
             new("Load", tr("Memory in use").into(), t.saturating_sub(a) as f64 / (1u64 << 30) as f64, "GiB");
@@ -547,10 +541,10 @@ impl Sensors {
                 }
             }
         }
-        for (i, c) in self.sys.cpus().iter().enumerate() {
-            out.push(Reading { group: tr(THREAD_LOAD).into(), name: trf("Thread {}", &[&i]), value: c.cpu_usage() as f64, unit: "%", limit: None });
+        for (i, c) in sys.cpus().iter().enumerate() {
+            out.push(Reading { group: tr(THREAD_LOAD).into(), name: trf("Thread {}", &[&i]), value: c.usage() as f64, unit: "%", limit: None });
         }
-        for (i, c) in self.sys.cpus().iter().enumerate() {
+        for (i, c) in sys.cpus().iter().enumerate() {
             out.push(Reading { group: tr(THREAD_FREQ).into(), name: trf("Thread {}", &[&i]), value: c.frequency() as f64, unit: "MHz", limit: None });
         }
         out
@@ -558,7 +552,7 @@ impl Sensors {
 }
 
 pub struct Usage {
-    sys: System,
+    sys: Option<System>,
     nets: Option<Networks>,
     disks: Option<Disks>,
     last: Option<std::time::Instant>,
@@ -567,7 +561,7 @@ pub struct Usage {
 impl Default for Usage {
     fn default() -> Self {
         Self {
-            sys: System::new(),
+            sys: System::new().ok(),
             nets: Networks::new_with_refreshed_list().ok(),
             disks: Disks::new_with_refreshed_list().ok(),
             last: None,
@@ -580,15 +574,15 @@ impl Usage {
         let now = std::time::Instant::now();
         let secs = self.last.map(|t| now.duration_since(t).as_secs_f64()).filter(|s| *s > 0.05).unwrap_or(1.0);
         self.last = Some(now);
-        self.sys.refresh_memory();
-        let mut u = UsageSnapshot {
-            mem_total: self.sys.total_memory(),
-            mem_used: self.sys.total_memory().saturating_sub(self.sys.available_memory()),
-            mem_free: self.sys.free_memory(),
-            swap_total: self.sys.total_swap(),
-            swap_used: self.sys.used_swap(),
-            ..Default::default()
-        };
+        let mut u = UsageSnapshot::default();
+        if let Some(sys) = self.sys.as_mut() {
+            sys.refresh_memory();
+            u.mem_total = sys.total_memory();
+            u.mem_used = sys.total_memory().saturating_sub(sys.available_memory());
+            u.mem_free = sys.free_memory();
+            u.swap_total = sys.total_swap();
+            u.swap_used = sys.used_swap();
+        }
         // Bytes per second straight from Windows' own disk counters.
         for r in query("SELECT Name, DiskReadBytesPersec, DiskWriteBytesPersec FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk") {
             let name = text(&r, "Name").unwrap_or_default();
@@ -607,9 +601,10 @@ impl Usage {
         }
         let nets = self.nets.iter_mut().flat_map(|n| { n.refresh(true); n.iter() });
         for (name, n) in nets {
+            let name = name.to_string_lossy().into_owned();
             let low = name.to_lowercase();
             if low.contains("loopback") || low.starts_with("vethernet") || low.contains("teredo") || low.contains("isatap") || n.total_received() == 0 { continue; }
-            u.nets.push(NetIo { name: name.clone(), down: n.received() as f64 / secs, up: n.transmitted() as f64 / secs });
+            u.nets.push(NetIo { name, down: n.received() as f64 / secs, up: n.transmitted() as f64 / secs });
         }
         u.nets.sort_by(|a, b| a.name.cmp(&b.name));
         for r in nvidia_live(true) {
@@ -617,10 +612,10 @@ impl Usage {
                 u.vram_total.push((format!("{}: {n}", tr("Graphics")), t << 20));
             }
         }
-        if processes {
-            self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        if processes && let Some(sys) = self.sys.as_mut() {
+            sys.refresh_processes(ProcessesToUpdate::All, true);
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-            let mut list: Vec<Process> = self.sys.processes().values()
+            let mut list: Vec<Process> = sys.processes().values()
                 .filter(|p| p.memory() > 0)
                 .map(|p| Process { name: p.name().to_string_lossy().trim_end_matches(".exe").to_string(), cpu: p.cpu_usage() as f64 / cores, memory: p.memory() })
                 .collect();

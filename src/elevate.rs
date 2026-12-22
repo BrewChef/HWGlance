@@ -3,8 +3,11 @@
 //! instructions from the window, so it cannot be used to read anything else.
 use crate::lang::tr;
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::ChildStdin;
+#[cfg(target_os = "linux")]
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 #[derive(Clone, PartialEq)]
