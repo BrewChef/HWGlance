@@ -89,7 +89,7 @@ pub fn power_access() -> PowerAccess {
 pub fn sensor_note() -> Option<&'static str> {
     if !cfg!(windows) { return None; }
     Some(match power_access() {
-        PowerAccess::Admin => "Processor temperature and power come through the PawnIO driver: press Show on the Usage page. Fans and motherboard voltages are not supported yet.",
-        _ => "Windows only gives the processor temperature, fan speeds and voltages to programs with a kernel driver. Install the free PawnIO driver from pawnio.eu to see the processor temperature and power.",
+        PowerAccess::Admin => "Processor temperature and power come through the PawnIO driver: press Show on the Usage page.",
+        _ => "Windows only gives the processor temperature, fan speeds and voltages to programs with a kernel driver. Install the free PawnIO driver from pawnio.eu to see them.",
     })
 }

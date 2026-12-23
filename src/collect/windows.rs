@@ -524,6 +524,50 @@ pub struct Sensors {
     pdh: Option<Pdh>,
 }
 
+/// Asus boards wire the monitoring chip the same way across models (seen in LibreHardwareMonitor's
+/// board tables for B650, A620 and X670 boards): which fan header is which, and the +5 V and +12 V dividers.
+fn asus_board() -> bool {
+    static ASUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASUS.get_or_init(|| query("SELECT Manufacturer FROM Win32_BaseBoard").iter()
+        .any(|r| text(r, "Manufacturer").is_some_and(|m| m.to_uppercase().contains("ASUS"))))
+}
+
+/// Turns one line from the helper into a sensor reading, with a name and the right scale.
+fn helper_reading(kind: &str, name: &str, v: f64) -> Option<Reading> {
+    let r = |group: &str, name: String, value: f64, unit: &'static str| Some(Reading { group: group.into(), name, value, unit, limit: None });
+    match kind {
+        "temp" | "power" => {
+            let (label, unit) = if kind == "temp" { (tr("Temperature"), "°C") } else { (tr("Power"), "W") };
+            r(tr("Processor"), if name == "package" { label.to_string() } else { format!("{label} {name}") }, v, unit)
+        }
+        "board" => r(tr("Motherboard"), if name == "SYSTIN" { tr("Motherboard").to_string() } else { name.to_string() }, v, "°C"),
+        "fan" => {
+            let n: usize = name.parse().ok()?;
+            let asus = ["Chassis fan 1", "CPU fan", "Chassis fan 2", "Chassis fan 3", "CPU optional fan", "AIO pump"];
+            let label = match asus.get(n - 1) {
+                Some(l) if asus_board() => tr(l).to_string(),
+                _ => trf("Fan {}", &[&n]),
+            };
+            r(tr("Fans"), label, v, "RPM")
+        }
+        "volt" => {
+            // Inputs with a fixed meaning: the chip halves these itself. +5 V and +12 V only where the board's divider is known.
+            let (label, scale) = match name {
+                "in0" => ("Processor core (Vcore)", 1.0),
+                "in2" => ("AVSB", 2.0),
+                "in3" => ("+3.3 V", 2.0),
+                "in7" => ("+3.3 V standby", 2.0),
+                "in8" => ("CMOS battery", 2.0),
+                "in1" if asus_board() => ("+5 V", 5.0),
+                "in4" if asus_board() => ("+12 V", 12.0),
+                _ => return None,
+            };
+            r(tr("Voltages"), tr(label).to_string(), v * scale, "V")
+        }
+        _ => None,
+    }
+}
+
 // Order of the counters in Sensors' PDH query.
 const PERF: usize = 0;
 const FREQ: usize = 1;
@@ -557,16 +601,8 @@ impl Sensors {
             new("Load", tr("Memory").into(), t.saturating_sub(a) as f64 / t as f64 * 100.0, "%");
             new("Load", tr("Memory in use").into(), t.saturating_sub(a) as f64 / (1u64 << 30) as f64, "GiB");
         }
-        // Processor temperature and power, once the PawnIO helper runs.
-        for (kind, name, v) in crate::elevate::values() {
-            let (label, unit) = match kind.as_str() {
-                "temp" => (tr("Temperature"), "°C"),
-                "power" => (tr("Power"), "W"),
-                _ => continue,
-            };
-            let name = if name == "package" { label.to_string() } else { format!("{label} {name}") };
-            out.push(Reading { group: tr("Processor").into(), name, value: v, unit, limit: None });
-        }
+        // Processor and motherboard sensors, once the PawnIO helper runs.
+        out.extend(crate::elevate::values().into_iter().filter_map(|(kind, name, v)| helper_reading(&kind, &name, v)));
         let nv = nvidia_live(true);
         if let Some(p) = self.pdh.as_ref() {
             let skip = !nv.is_empty();

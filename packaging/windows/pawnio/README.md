@@ -6,5 +6,6 @@ They are licensed under the GNU LGPL 2.1 (see `COPYING`); the source is in that 
 
 - `AMDFamily17.bin` – AMD Ryzen and later (family 17h–1Ah): temperature and energy counters
 - `IntelMSR.bin` – Intel processors: temperature and energy counters
+- `LpcIO.bin` – the motherboard's monitoring chip (Super I/O): fans, voltages, board temperatures
 
 HWGlance only reads from them. The driver itself is not included: users install it from pawnio.eu.

@@ -1,3 +1,9 @@
+## 0.10.0
+
+- Windows: fan speeds, motherboard voltages and board temperatures from the motherboard's monitoring chip (Nuvoton NCT6796D–NCT6799D), through PawnIO after Show on the Usage page
+- Asus boards get named fan headers (CPU fan, chassis fans, AIO pump) and the +5 V and +12 V rails
+- HWGlance waits its turn with other monitoring programs (HWiNFO, LibreHardwareMonitor, motherboard tools) before it reads a chip
+
 ## 0.9.0
 
 - Windows: processor temperature and power through the free PawnIO driver, for AMD Ryzen and Intel processors. Press Show on the Usage page and approve the Windows prompt; a small helper reads the values and stops when HWGlance closes
