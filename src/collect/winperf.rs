@@ -54,6 +54,17 @@ impl Pdh {
         unsafe { PdhCollectQueryData(self.query) };
     }
 
+    /// A counter with a single value, such as one of the Memory counters.
+    pub fn value(&self, i: usize) -> Option<f64> {
+        let &h = self.counters.get(i).filter(|h| !h.is_null())?;
+        let mut v = PDH_FMT_COUNTERVALUE::default();
+        // SAFETY: v is a valid place for the result; the type pointer may be null.
+        if unsafe { PdhGetFormattedCounterValue(h, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut v) } != 0 { return None; }
+        if v.CStatus != PDH_CSTATUS_VALID_DATA && v.CStatus != PDH_CSTATUS_NEW_DATA { return None; }
+        // SAFETY: PDH_FMT_DOUBLE fills doubleValue.
+        Some(unsafe { v.Anonymous.doubleValue })
+    }
+
     /// Every instance of counter number `i` as (instance name, value).
     pub fn values(&self, i: usize) -> Vec<(String, f64)> {
         let Some(&h) = self.counters.get(i).filter(|h| !h.is_null()) else { return vec![] };
@@ -88,6 +99,17 @@ impl Drop for Pdh {
         unsafe { PdhCloseQuery(self.query) };
     }
 }
+
+// ───────────────────────── Memory ─────────────────────────
+
+/// Standby memory is what Windows keeps as a cache: files and programs it can hand back at once.
+pub const MEM_STANDBY: [&str; 3] = [
+    r"\Memory\Standby Cache Core Bytes",
+    r"\Memory\Standby Cache Normal Priority Bytes",
+    r"\Memory\Standby Cache Reserve Bytes",
+];
+/// Memory holding nothing at all.
+pub const MEM_FREE: &str = r"\Memory\Free & Zero Page List Bytes";
 
 // ───────────────────────── Processor ─────────────────────────
 

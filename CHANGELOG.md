@@ -1,3 +1,8 @@
+## 0.8.1
+
+- Windows: the Memory card shows the cache and the truly free memory, as Task Manager does
+- Windows: disks on the Usage page show their maker, so you can tell which physical disk is which
+
 ## 0.8.0
 
 - Windows: the processor's real clock speed, also when it boosts, instead of the rated speed

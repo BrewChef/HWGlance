@@ -589,6 +589,9 @@ pub struct Usage {
     nets: Option<Networks>,
     disks: Option<Disks>,
     last: Option<std::time::Instant>,
+    pdh: Option<Pdh>,
+    /// Disk number → maker, so the rows say which physical disk is which.
+    makers: HashMap<String, String>,
 }
 
 impl Default for Usage {
@@ -598,6 +601,12 @@ impl Default for Usage {
             nets: Networks::new_with_refreshed_list().ok(),
             disks: Disks::new_with_refreshed_list().ok(),
             last: None,
+            pdh: Pdh::new(&[winperf::MEM_STANDBY[0], winperf::MEM_STANDBY[1], winperf::MEM_STANDBY[2], winperf::MEM_FREE]),
+            makers: query_in(Some("root\\Microsoft\\Windows\\Storage"), "SELECT DeviceId, FriendlyName FROM MSFT_PhysicalDisk")
+                .iter().filter_map(|r| {
+                    let model = text(r, "FriendlyName")?;
+                    Some((text(r, "DeviceId")?, disk_maker(&model).unwrap_or(model)))
+                }).collect(),
         }
     }
 }
@@ -616,12 +625,23 @@ impl Usage {
             u.swap_total = sys.total_swap();
             u.swap_used = sys.used_swap();
         }
+        // The cache and the truly free memory come from Windows' own counters, as in Task Manager.
+        if let Some(p) = self.pdh.as_mut() {
+            p.sample();
+            let standby: f64 = (0..3).filter_map(|i| p.value(i)).sum();
+            if let Some(free) = p.value(3) {
+                u.mem_cache = standby as u64;
+                u.mem_free = free as u64;
+            }
+        }
         // Bytes per second straight from Windows' own disk counters.
         for r in query("SELECT Name, DiskReadBytesPersec, DiskWriteBytesPersec FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk") {
             let name = text(&r, "Name").unwrap_or_default();
             if name == "_Total" { continue; }
+            // "2 C:" → disk number 2, which has drive C: on it.
+            let maker = name.split_whitespace().next().and_then(|n| self.makers.get(n)).cloned().unwrap_or_default();
             u.disks.push(DiskIo {
-                name: trf("Disk {}", &[&name]),
+                name: format!("{} {maker}", trf("Disk {}", &[&name])).trim().to_string(),
                 read: num(&r, "DiskReadBytesPersec").unwrap_or(0) as f64,
                 write: num(&r, "DiskWriteBytesPersec").unwrap_or(0) as f64,
             });
