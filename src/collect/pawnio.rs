@@ -93,8 +93,8 @@ impl Drop for PawnIo {
 
 /// (vendor, family, model) from the processor itself.
 fn cpu_id() -> (String, u32, u32) {
-    // SAFETY: CPUID leaves 0 and 1 exist on every x86-64 processor.
-    let (l0, l1) = unsafe { (__cpuid(0), __cpuid(1)) };
+    // CPUID leaves 0 and 1 exist on every x86-64 processor.
+    let (l0, l1) = (__cpuid(0), __cpuid(1));
     let vendor: Vec<u8> = [l0.ebx, l0.edx, l0.ecx].iter().flat_map(|r| r.to_le_bytes()).collect();
     let base = (l1.eax >> 8) & 0xF;
     let family = base + if base == 0xF { (l1.eax >> 20) & 0xFF } else { 0 };
