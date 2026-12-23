@@ -113,6 +113,7 @@ pub const GPU_DEDICATED: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 pub const GPU_SHARED: &str = r"\GPU Adapter Memory(*)\Shared Usage";
 
 pub const NVIDIA: u32 = 0x10DE;
+const MICROSOFT: u32 = 0x1414;
 
 pub struct Adapter {
     pub name: String,
@@ -148,7 +149,8 @@ fn dxgi() -> Vec<Adapter> {
         let Ok(a) = (unsafe { factory.EnumAdapters1(i) }) else { break };
         // SAFETY: as above.
         let Ok(d) = (unsafe { a.GetDesc1() }) else { continue };
-        if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 { continue; }
+        // Skip software rendering and Microsoft's stand-in adapters (no driver, or a virtual machine): Task Manager hides them too.
+        if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || d.VendorId == MICROSOFT { continue; }
         let luid = (d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart);
         if out.iter().any(|x| x.luid == luid) { continue; }
         let n = d.Description.iter().position(|c| *c == 0).unwrap_or(d.Description.len());

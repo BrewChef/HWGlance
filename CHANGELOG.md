@@ -1,3 +1,9 @@
+## 0.8.0
+
+- Windows: the processor's real clock speed, also when it boosts, instead of the rated speed
+- Windows: graphics load and memory for every card (Intel, AMD and NVIDIA), from the same counters Task Manager uses
+- The Usage page on Windows now shows built-in graphics, which borrow ordinary memory
+
 ## 0.7.1
 
 - Each release now includes `SHA256SUMS`, so a download can be checked for completeness and changes
