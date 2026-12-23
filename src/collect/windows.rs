@@ -2,6 +2,7 @@
 //! Needs no administrator rights. Processor temperature, fans and voltages are not available:
 //! Windows only gives them to programs that install their own kernel driver.
 use super::common::*;
+use super::winperf::{self, Pdh};
 use crate::lang::{date, dec, tr, trf};
 use crate::model::*;
 use pci_ids::FromId as _;
@@ -515,6 +516,19 @@ impl SelfUsage {
 #[derive(Default)]
 pub struct Sensors {
     sys: Option<System>,
+    pdh: Option<Pdh>,
+}
+
+// Order of the counters in Sensors' PDH query.
+const PERF: usize = 0;
+const FREQ: usize = 1;
+const ENGINE: usize = 2;
+const DEDICATED: usize = 3;
+const SHARED: usize = 4;
+
+/// Graphics cards that Windows' own counters describe; NVIDIA cards are left to nvidia-smi, which knows more.
+fn counter_gpus(nvidia: bool) -> impl Iterator<Item = &'static winperf::Adapter> {
+    winperf::adapters().iter().filter(move |a| !(nvidia && a.vendor == winperf::NVIDIA))
 }
 
 impl Sensors {
@@ -525,6 +539,11 @@ impl Sensors {
         sys.refresh_cpu_frequency();
         sys.refresh_memory();
         let sys = &*sys;
+        if self.pdh.is_none() {
+            self.pdh = Pdh::new(&[winperf::CPU_PERF, winperf::CPU_FREQ, winperf::GPU_ENGINE, winperf::GPU_DEDICATED, winperf::GPU_SHARED]);
+        } else if let Some(p) = self.pdh.as_mut() {
+            p.sample();
+        }
         let mut out = vec![];
         let mut new = |g: &str, n: String, v: f64, unit: &'static str| out.push(Reading { group: tr(g).into(), name: n, value: v, unit, limit: None });
         new("Load", tr("Processor").into(), sys.global_cpu_usage() as f64, "%");
@@ -533,7 +552,17 @@ impl Sensors {
             new("Load", tr("Memory").into(), t.saturating_sub(a) as f64 / t as f64 * 100.0, "%");
             new("Load", tr("Memory in use").into(), t.saturating_sub(a) as f64 / (1u64 << 30) as f64, "GiB");
         }
-        for r in nvidia_live(true) {
+        let nv = nvidia_live(true);
+        if let Some(p) = self.pdh.as_ref() {
+            let skip = !nv.is_empty();
+            for g in winperf::gpus(p, ENGINE, DEDICATED, SHARED) {
+                if skip && g.adapter.vendor == winperf::NVIDIA { continue; }
+                let name = format!("{}: {}", tr("Graphics"), g.adapter.name);
+                out.push(Reading { group: name.clone(), name: tr("Load").into(), value: g.load, unit: "%", limit: None });
+                out.push(Reading { group: name, name: tr("Graphics memory in use").into(), value: g.used as f64 / (1u64 << 30) as f64, unit: "GiB", limit: None });
+            }
+        }
+        for r in nv {
             let g = format!("{}: {}", tr("Graphics"), r[0]);
             for (i, n, unit, s) in [(1, "Temperature", "°C", 1.0), (2, "Load", "%", 1.0), (3, "Power", "W", 1.0),
                 (4, "Fan", "%", 1.0), (5, "Graphics memory in use", "GiB", 1024.0), (6, "Clock speed", "MHz", 1.0)] {
@@ -545,8 +574,11 @@ impl Sensors {
         for (i, c) in sys.cpus().iter().enumerate() {
             out.push(Reading { group: tr(THREAD_LOAD).into(), name: trf("Thread {}", &[&i]), value: c.usage() as f64, unit: "%", limit: None });
         }
-        for (i, c) in sys.cpus().iter().enumerate() {
-            out.push(Reading { group: tr(THREAD_FREQ).into(), name: trf("Thread {}", &[&i]), value: c.frequency() as f64, unit: "MHz", limit: None });
+        // Windows' own counters give the real clock; the system library only knows the rated one.
+        let mut mhz = self.pdh.as_ref().map(|p| winperf::cpu_mhz(p, PERF, FREQ)).unwrap_or_default();
+        if mhz.is_empty() { mhz = sys.cpus().iter().map(|c| c.frequency() as f64).collect(); }
+        for (i, m) in mhz.into_iter().enumerate() {
+            out.push(Reading { group: tr(THREAD_FREQ).into(), name: trf("Thread {}", &[&i]), value: m.round(), unit: "MHz", limit: None });
         }
         out
     }
@@ -608,7 +640,11 @@ impl Usage {
             u.nets.push(NetIo { name, down: n.received() as f64 / secs, up: n.transmitted() as f64 / secs });
         }
         u.nets.sort_by(|a, b| a.name.cmp(&b.name));
-        for r in nvidia_live(true) {
+        let nv = nvidia_live(true);
+        for a in counter_gpus(!nv.is_empty()) {
+            u.vram_total.push((format!("{}: {}", tr("Graphics"), a.name), a.memory_total()));
+        }
+        for r in nv {
             if let (Some(n), Some(t)) = (r.first(), r.get(7).and_then(|t| t.parse::<u64>().ok())) {
                 u.vram_total.push((format!("{}: {n}", tr("Graphics")), t << 20));
             }

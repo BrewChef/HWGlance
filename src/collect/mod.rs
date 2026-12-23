@@ -8,6 +8,8 @@ pub use linux::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+mod winperf;
+#[cfg(windows)]
 pub use windows::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
 
 #[cfg(not(any(target_os = "linux", windows)))]

@@ -26,7 +26,8 @@ if-addrs = "0.13"
 [target.'cfg(windows)'.dependencies]
 wmi = "0.18"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation", "Win32_System_Console", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Performance", "Win32_Foundation"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Foundation"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 sys-locale = "0.3"
