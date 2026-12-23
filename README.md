@@ -20,6 +20,8 @@ Uninstall with `sudo apt remove hwglance`.
 
 Download `hwglance-*-setup.exe` from the [latest release](https://github.com/BrewChef/HWGlance/releases/latest) and run it. It installs for your user only. Windows SmartScreen may warn about an unknown publisher the first time, because the program is not signed with a paid certificate: choose **More info**, then **Run anyway**. Uninstall from Settings → Apps.
 
+Each release from 0.7.1 on includes `SHA256SUMS`, so you can check that a download is complete and unchanged. The release page shows how.
+
 On Windows the processor temperature, fan speeds and voltages are not shown: Windows only gives them to programs with their own kernel driver.
 
 ## Use

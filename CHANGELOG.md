@@ -1,3 +1,7 @@
+## 0.7.1
+
+- Each release now includes `SHA256SUMS`, so a download can be checked for completeness and changes
+
 ## 0.7.0
 
 - Windows version, with an installer that also uninstalls from Settings

@@ -71,6 +71,7 @@ jobs:
             exit 1
           fi
           packaging/release-notes.sh > notes.md
-          gh release create "v$v" target/*.deb target/hwglance-*-setup.exe --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file notes.md
+          (cd target && sha256sum hwglance_*_amd64.deb hwglance-*-setup.exe > SHA256SUMS && cat SHA256SUMS)
+          gh release create "v$v" target/*.deb target/hwglance-*-setup.exe target/SHA256SUMS --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
