@@ -22,7 +22,7 @@ Download `hwglance-*-setup.exe` from the [latest release](https://github.com/Bre
 
 Each release from 0.7.1 on includes `SHA256SUMS`, so you can check that a download is complete and unchanged. The release page shows how.
 
-On Windows the processor temperature, fan speeds and voltages are not shown: Windows only gives them to programs with their own kernel driver.
+On Windows the processor temperature and power need the free [PawnIO](https://pawnio.eu) driver, which Windows requires before a program may read them. Install it once; then press **Show** on the Usage page and approve the Windows prompt. HWGlance includes only PawnIO's signed, read-only modules for AMD and Intel processors (LGPL 2.1, see `packaging/windows/pawnio`). Fan speeds and motherboard voltages are not shown on Windows yet.
 
 ## Use
 

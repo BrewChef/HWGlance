@@ -352,23 +352,39 @@ impl App {
             line += &trf(" · {} GHz average", &[&fmt2(freq.iter().sum::<f64>() / freq.len() as f64 / 1000.0)]);
         }
         ui.weak(line);
-        if collect::POWER_ACCESS != collect::PowerAccess::Admin {
-            if collect::sensor_note().is_some() {
-                row(ui, tr("Temperature"), tr("Requires driver")).on_hover_text(tr(collect::sensor_note().unwrap_or_default()));
-                row(ui, tr("Power"), tr("Requires driver")).on_hover_text(tr(collect::sensor_note().unwrap_or_default()));
-            }
+        let access = collect::power_access();
+        if access == collect::PowerAccess::Driver {
+            let note = tr(collect::sensor_note().unwrap_or_default());
+            row(ui, tr("Temperature"), tr("Requires driver")).on_hover_text(note);
+            row(ui, tr("Power"), tr("Requires driver")).on_hover_text(note);
+            ui.hyperlink_to(tr("Get the PawnIO driver"), "https://pawnio.eu");
             return;
         }
+        if access != collect::PowerAccess::Admin { return; }
         let state = elevate::state();
+        let waiting = state == elevate::State::Asking || state == elevate::State::On;
+        // Linux shows the processor temperature among its ordinary sensors; Windows gets it from the helper.
+        if cfg!(windows) {
+            let t = elevate::cpu_temp();
+            row(ui, tr("Temperature"), &match t {
+                Some(t) => format!("{} °C", fmt1(t)),
+                None if waiting => tr("Waiting…").to_string(),
+                None => tr("Requires administrator").to_string(),
+            });
+        }
         ui.horizontal(|ui| {
             ui.label(tr("Power"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(w) = elevate::cpu_power() {
                     ui.label(format!("{} W", fmt1(w)));
-                } else if state == elevate::State::Asking || state == elevate::State::On {
+                } else if waiting {
                     ui.weak(tr("Waiting…"));
                 } else {
-                    let tip = tr("Asks for the administrator password. Only a small helper runs with administrator rights, and it stops when HWGlance closes.");
+                    let tip = if cfg!(windows) {
+                        tr("Asks Windows for administrator approval. Only a small helper runs with administrator rights, it only reads, and it stops when HWGlance closes.")
+                    } else {
+                        tr("Asks for the administrator password. Only a small helper runs with administrator rights, and it stops when HWGlance closes.")
+                    };
                     if ui.small_button(tr("Show")).on_hover_text(tip).clicked() {
                         let ctx = ui.ctx().clone();
                         elevate::start(move || ctx.request_repaint());

@@ -1,3 +1,9 @@
+## 0.9.0
+
+- Windows: processor temperature and power through the free PawnIO driver, for AMD Ryzen and Intel processors. Press Show on the Usage page and approve the Windows prompt; a small helper reads the values and stops when HWGlance closes
+- Windows: AMD Ryzen also shows the temperature of each chiplet (CCD) on the Sensors page
+- Windows: without PawnIO, the Usage page links to where it can be downloaded
+
 ## 0.8.1
 
 - Windows: the Memory card shows the cache and the truly free memory, as Task Manager does

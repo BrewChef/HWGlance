@@ -10,6 +10,8 @@ mod windows;
 #[cfg(windows)]
 mod winperf;
 #[cfg(windows)]
+mod pawnio;
+#[cfg(windows)]
 pub use windows::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -69,18 +71,25 @@ pub enum PowerAccess {
     Unavailable,
 }
 
-#[cfg(target_os = "linux")]
-pub const POWER_ACCESS: PowerAccess = PowerAccess::Admin;
-#[cfg(windows)]
-pub const POWER_ACCESS: PowerAccess = PowerAccess::Driver;
-#[cfg(not(any(target_os = "linux", windows)))]
-pub const POWER_ACCESS: PowerAccess = PowerAccess::Unavailable;
+/// Linux asks for the administrator password. Windows needs the PawnIO driver first, and then
+/// asks for approval in the same way.
+pub fn power_access() -> PowerAccess {
+    #[cfg(target_os = "linux")]
+    return PowerAccess::Admin;
+    #[cfg(windows)]
+    {
+        static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return if *INSTALLED.get_or_init(pawnio::installed) { PowerAccess::Admin } else { PowerAccess::Driver };
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    return PowerAccess::Unavailable;
+}
 
 /// Shown on the sensor page when the system keeps sensors from ordinary programs.
 pub fn sensor_note() -> Option<&'static str> {
-    if cfg!(windows) {
-        Some("Windows only gives the processor temperature, fan speeds and voltages to programs with their own kernel driver. HWGlance does not include one yet.")
-    } else {
-        None
-    }
+    if !cfg!(windows) { return None; }
+    Some(match power_access() {
+        PowerAccess::Admin => "Processor temperature and power come through the PawnIO driver: press Show on the Usage page. Fans and motherboard voltages are not supported yet.",
+        _ => "Windows only gives the processor temperature, fan speeds and voltages to programs with a kernel driver. Install the free PawnIO driver from pawnio.eu to see the processor temperature and power.",
+    })
 }

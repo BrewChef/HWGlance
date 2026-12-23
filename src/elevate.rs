@@ -3,7 +3,7 @@
 //! instructions from the window, so it cannot be used to read anything else.
 use crate::lang::tr;
 use std::collections::HashMap;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::io::{BufRead, BufReader};
 #[cfg(target_os = "linux")]
 use std::process::ChildStdin;
@@ -40,6 +40,44 @@ pub fn cpu_power() -> Option<f64> {
     (!v.is_empty()).then(|| v.iter().sum())
 }
 
+/// Processor temperature in °C: the package sensor, or else the hottest one.
+pub fn cpu_temp() -> Option<f64> {
+    let g = VALUES.lock().ok()?;
+    let g = g.as_ref()?;
+    g.get("temp package").copied()
+        .or_else(|| g.iter().filter(|(k, _)| k.starts_with("temp ")).map(|(_, v)| *v).reduce(f64::max))
+}
+
+/// Everything the helper reports, as (kind, name, value), sorted by name.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn values() -> Vec<(String, String, f64)> {
+    let Ok(g) = VALUES.lock() else { return vec![] };
+    let mut v: Vec<(String, String, f64)> = g.iter().flatten().filter_map(|(k, v)| {
+        let (kind, name) = k.split_once(' ')?;
+        Some((kind.to_string(), name.to_string(), *v))
+    }).collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    v
+}
+
+/// Reads the helper's lines until it stops. Ok(true) if any value came, Err with the reason it gave.
+#[cfg(any(target_os = "linux", windows))]
+fn follow(out: impl std::io::Read, repaint: &dyn Fn()) -> Result<bool, State> {
+    let mut got_any = false;
+    for line in BufReader::new(out).lines().map_while(Result::ok) {
+        let mut parts = line.rsplitn(2, ' ');
+        let (Some(v), Some(k)) = (parts.next(), parts.next()) else { continue };
+        if k == "error" {
+            return Err(State::Failed(tr(v.replace('-', " ").as_str()).into()));
+        }
+        let Ok(v) = v.parse::<f64>() else { continue };
+        if let Ok(mut g) = VALUES.lock() { g.get_or_insert_with(HashMap::new).insert(k.to_string(), v); }
+        if !got_any { got_any = true; set(State::On); }
+        repaint();
+    }
+    Ok(got_any)
+}
+
 /// Asks for the password through the system's own dialog and starts the helper.
 pub fn start(repaint: impl Fn() + Send + 'static) {
     if matches!(state(), State::Asking | State::On) { return; }
@@ -71,19 +109,10 @@ fn run(repaint: &dyn Fn()) -> State {
     };
     if let Ok(mut l) = LIFELINE.lock() { *l = child.stdin.take(); }
     let Some(out) = child.stdout.take() else { return State::Failed(tr("The helper did not start").into()) };
-    let mut got_any = false;
-    for line in BufReader::new(out).lines().map_while(Result::ok) {
-        let mut parts = line.rsplitn(2, ' ');
-        let (Some(v), Some(k)) = (parts.next(), parts.next()) else { continue };
-        if k == "error" {
-            let _ = child.kill();
-            return State::Failed(tr(v.replace('-', " ").as_str()).into());
-        }
-        let Ok(v) = v.parse::<f64>() else { continue };
-        if let Ok(mut g) = VALUES.lock() { g.get_or_insert_with(HashMap::new).insert(k.to_string(), v); }
-        if !got_any { got_any = true; set(State::On); }
-        repaint();
-    }
+    let got_any = match follow(out, repaint) {
+        Ok(g) => g,
+        Err(e) => { let _ = child.kill(); return e; }
+    };
     let code = child.wait().ok().and_then(|s| s.code());
     if let Ok(mut g) = VALUES.lock() { *g = None; }
     match code {
@@ -93,7 +122,69 @@ fn run(repaint: &dyn Fn()) -> State {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows: the helper is started through the system's own approval dialog (UAC) and talks back
+/// through a named pipe that only this program created. When the window closes, the pipe breaks
+/// and the helper stops.
+#[cfg(windows)]
+fn run(repaint: &dyn Fn()) -> State {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE};
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NO_CONSOLE, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+
+    let Ok(exe) = std::env::current_exe() else { return State::Failed(tr("Could not find the program file").into()) };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let name = format!(r"\\.\pipe\hwglance-{}-{nanos}", std::process::id());
+    let wname = wide(&name);
+    // SAFETY: wname is NUL-terminated; one instance, local clients only, data flows only to us.
+    let pipe = unsafe {
+        CreateNamedPipeW(wname.as_ptr(), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, std::ptr::null())
+    };
+    if pipe == INVALID_HANDLE_VALUE { return State::Failed(tr("The helper did not start").into()); }
+    // SAFETY: the handle is a valid pipe we own; File closes it when dropped.
+    let reader = unsafe { std::fs::File::from_raw_handle(pipe as _) };
+
+    let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&format!("--helper {name}")));
+    // SAFETY: an all-zero SHELLEXECUTEINFOW is valid; the strings outlive the call.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NO_CONSOLE;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_HIDE;
+    // SAFETY: info is filled in as the function expects.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: reads this thread's last error.
+        return if unsafe { GetLastError() } == ERROR_CANCELLED {
+            State::Failed(tr("Cancelled").into())
+        } else {
+            State::Failed(tr("The helper did not start").into())
+        };
+    }
+    // If the helper ends without ever connecting, connect ourselves so the wait below ends.
+    let process = info.hProcess as usize;
+    std::thread::spawn(move || {
+        // SAFETY: the process handle is ours; it is closed once, here.
+        unsafe { WaitForSingleObject(process as HANDLE, INFINITE); CloseHandle(process as HANDLE); }
+        let _ = std::fs::OpenOptions::new().write(true).open(&name);
+    });
+    // SAFETY: pipe is valid; "already connected" is also fine.
+    unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) };
+    let got_any = match follow(reader, repaint) {
+        Ok(g) => g,
+        Err(e) => return e,
+    };
+    if let Ok(mut g) = VALUES.lock() { *g = None; }
+    if got_any { State::Failed(tr("The helper stopped").into()) } else { State::Failed(tr("The helper did not start").into()) }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn run(_: &dyn Fn()) -> State {
     State::Failed(tr("Not available on this system yet").into())
 }

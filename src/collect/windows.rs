@@ -96,7 +96,12 @@ pub fn clock() -> Option<(String, String)> {
 }
 
 /// The privileged helper is Linux only so far.
-pub fn helper() {}
+/// Started as administrator by the window (see elevate.rs). Writes only to the window's own pipe.
+pub fn helper() {
+    let Some(name) = std::env::args().nth(2).filter(|n| n.starts_with(r"\\.\pipe\hwglance-")) else { return };
+    let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(&name) else { return };
+    super::pawnio::helper(pipe);
+}
 
 // ───────────────────────── System and processor ─────────────────────────
 
@@ -551,6 +556,16 @@ impl Sensors {
         if t > 0 {
             new("Load", tr("Memory").into(), t.saturating_sub(a) as f64 / t as f64 * 100.0, "%");
             new("Load", tr("Memory in use").into(), t.saturating_sub(a) as f64 / (1u64 << 30) as f64, "GiB");
+        }
+        // Processor temperature and power, once the PawnIO helper runs.
+        for (kind, name, v) in crate::elevate::values() {
+            let (label, unit) = match kind.as_str() {
+                "temp" => (tr("Temperature"), "°C"),
+                "power" => (tr("Power"), "W"),
+                _ => continue,
+            };
+            let name = if name == "package" { label.to_string() } else { format!("{label} {name}") };
+            out.push(Reading { group: tr("Processor").into(), name, value: v, unit, limit: None });
         }
         let nv = nvidia_live(true);
         if let Some(p) = self.pdh.as_ref() {
