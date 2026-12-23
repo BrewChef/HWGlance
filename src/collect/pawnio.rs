@@ -197,6 +197,7 @@ impl Cpu {
         match self {
             Cpu::Amd { p, ccd, energy, pci } => {
                 // Reads through the chipset's PCI window, which other programs use too.
+                let (p, pci) = (&*p, pci.as_ref());
                 let smn = |offset| match pci { Some(l) => l.with(|| p.smn(offset)).flatten(), None => p.smn(offset) };
                 if let Some(raw) = smn(0x59800) {
                     let mut t = (raw >> 21) as f64 * 0.125;
