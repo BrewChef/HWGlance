@@ -1,5 +1,7 @@
 //! One collector per operating system, all exposing the same functions.
 mod common;
+#[cfg(any(windows, test))]
+mod product_key;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

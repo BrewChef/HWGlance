@@ -488,7 +488,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 if ui.button(tr("Save HTML report")).clicked() { self.save("html"); }
                 if ui.button(tr("Save JSON")).clicked() { self.save("json"); }
-                ui.checkbox(&mut self.show_private, tr("Show serial numbers and addresses"));
+                ui.checkbox(&mut self.show_private, tr("Show serial numbers, keys and addresses"));
                 ui.weak(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((_, k)) = collect::clock() { ui.label(k); }
