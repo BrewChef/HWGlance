@@ -30,7 +30,9 @@ Start it from the menu, or run it in a terminal, which also works over SSH:
 
     hwglance --text
 
-`--html` and `--json` print a report. Serial numbers, IP and MAC addresses are hidden unless you add `--show-private`.
+`--html` and `--json` print a report. Serial numbers, product keys, IP and MAC addresses are hidden unless you add `--show-private`.
+
+On Windows the System page shows what you need before a reinstall: whether Windows is activated, and your product key. Tick **Show serial numbers, keys and addresses** to see it. With a digital license there is no key of your own to keep, and the page says so. A report saved while the box is ticked contains the key, so do not share that one.
 
 The Usage page shows what the machine is doing right now: processor, graphics, memory, disks, network and the most active programs.
 

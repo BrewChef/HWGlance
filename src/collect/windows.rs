@@ -2,6 +2,7 @@
 //! Needs no administrator rights. Processor temperature, fans and voltages are not available:
 //! Windows only gives them to programs that install their own kernel driver.
 use super::common::*;
+use super::product_key::{self, Installed};
 use super::winperf::{self, Pdh};
 use crate::lang::{date, dec, tr, trf};
 use crate::model::*;
@@ -74,8 +75,11 @@ fn ghz(mhz: u64) -> String {
 }
 
 pub fn collect() -> Vec<Section> {
-    vec![system(), processor(), motherboard(), memory(), graphics(), displays(), storage(), network(), audio(), battery(), usb(), pci()]
-        .into_iter()
+    // Windows' license service can take seconds to wake up, so it is asked while the rest is read.
+    let license = std::thread::spawn(license);
+    let mut all = vec![system(), processor(), motherboard(), memory(), graphics(), displays(), storage(), network(), audio(), battery(), usb(), pci()];
+    if let Ok(l) = license.join() { all[0].devices[0].fields.extend(l.fields); }
+    all.into_iter()
         .filter(|s| !s.devices.is_empty())
         .collect()
 }
@@ -117,6 +121,63 @@ fn system() -> Section {
     }
     e.add_opt("Uptime", uptime());
     Section { name: tr("System").into(), summary: name, devices: vec![e] }
+}
+
+fn registry(key: &str, value: &str, kind: u32) -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, value) = (wide(key), wide(value));
+    let mut data = vec![0u8; 4096];
+    let mut size = data.len() as u32;
+    // SAFETY: the names are NUL-terminated, and size is the length of the buffer.
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), kind, std::ptr::null_mut(), data.as_mut_ptr().cast(), &mut size) };
+    data.truncate(size as usize);
+    (r == 0).then_some(data)
+}
+
+/// The Windows license in use: (activated, last five characters of the key, channel).
+fn license_in_use() -> Option<(bool, String, String)> {
+    // The ID is that of Windows itself; Office uses the same service.
+    let r = query("SELECT LicenseStatus, PartialProductKey, ProductKeyChannel FROM SoftwareLicensingProduct WHERE ApplicationID = '55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL");
+    let activated = |r: &Row| num(r, "LicenseStatus") == Some(1);
+    let r = r.iter().find(|r| activated(r)).or(r.first())?;
+    Some((activated(r), text(r, "PartialProductKey")?, text(r, "ProductKeyChannel").unwrap_or_default()))
+}
+
+fn stored_key() -> Option<String> {
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_BINARY;
+    product_key::decode(&registry(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DigitalProductId", RRF_RT_REG_BINARY)?)
+}
+
+/// What the owner needs to know before reinstalling Windows.
+fn license() -> Device {
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
+    let mut e = Device::new("System");
+    let mut shown = String::new();
+    if let Some((activated, ending, channel)) = license_in_use() {
+        e.add("Windows activation", tr(if activated { "Activated" } else { "Not activated" }));
+        match product_key::installed(stored_key(), &ending, &channel) {
+            Installed::Own(k) => {
+                shown = k.clone();
+                e.private("Windows product key", Some(k));
+            }
+            Installed::General => {
+                e.add("Windows product key", trf("General key ending in {}. It cannot activate Windows, so there is no need to keep it.", &[&ending]));
+                if activated && !channel.starts_with("Volume") {
+                    e.add("When reinstalling", tr("The license is digital and belongs to this PC. Install the same edition, choose \"I don't have a product key\", and Windows activates itself online."));
+                }
+            }
+            Installed::EndingOnly => e.add("Windows product key", trf("Ends in {}. Windows has not kept the rest.", &[&ending])),
+        }
+    }
+    let firmware = query("SELECT OA3xOriginalProductKey FROM SoftwareLicensingService").first().and_then(|r| text(r, "OA3xOriginalProductKey"));
+    // Windows' own copy can be a key from before an upgrade, which a digital license has since replaced.
+    let backup = registry(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform", "BackupProductKeyDefault", RRF_RT_REG_SZ)
+        .map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_matches(['\0', ' ']).to_string())
+        .filter(|k| k.len() == 29 && !product_key::is_general(k) && *k != shown && Some(k) != firmware.as_ref());
+    if firmware.as_ref() != Some(&shown) { e.private("Product key from the PC maker", firmware); }
+    e.private("Other key stored in Windows", backup);
+    e
 }
 
 fn processor() -> Section {
@@ -732,5 +793,20 @@ impl Usage {
             u.processes = list;
         }
         u
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Windows reports the last five characters itself, which checks the decoding on a real installation.
+    #[test]
+    fn decoded_key_matches_windows() {
+        let (Some((_, ending, channel)), Some(key)) = (license_in_use(), stored_key()) else { return println!("not compared: no key stored") };
+        // Windows blanks the stored key for some volume licenses.
+        if key.starts_with("BBBBB") { return println!("not compared: the stored key is blanked") }
+        println!("compared with a {channel} key ending in {ending}");
+        assert!(key.ends_with(&ending), "the decoded key does not end in {ending}");
     }
 }

@@ -15,7 +15,7 @@ const HELP: &str = "HWGlance - a tidy overview of your hardware
   hwglance --text          print the overview in the terminal (works over SSH)
   hwglance --html          print an HTML report
   hwglance --json          print JSON
-  --show-private           include serial numbers, MAC and IP addresses
+  --show-private           include serial numbers, product keys, MAC and IP addresses
   --lang en|nb             use this language, just this once
   --offline                do not look for a new version at startup
   --version                print the version number";

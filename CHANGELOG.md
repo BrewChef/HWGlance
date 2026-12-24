@@ -1,3 +1,8 @@
+## 0.11.0
+
+- Windows: the System page shows whether Windows is activated and your product key, so you have it before a reinstall. The key is hidden until you tick "Show serial numbers, keys and addresses", also in reports
+- Windows: with a digital license, the System page says that no key is needed, instead of showing the general key Windows uses
+
 ## 0.10.0
 
 - Windows: fan speeds, motherboard voltages and board temperatures from the motherboard's monitoring chip (Nuvoton NCT6796D–NCT6799D), through PawnIO after Show on the Usage page
