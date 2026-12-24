@@ -311,18 +311,31 @@ impl Board {
     }
 }
 
-/// Runs as administrator: reads the processor's and the motherboard's sensors once a second and
-/// writes them to the window as "<kind> <name> <value>" lines. Takes no instructions.
+/// Runs as administrator: reads the processor's and the motherboard's sensors once a second, and
+/// the disks' health once a minute, and writes them to the window as "<kind> <name> <value>" lines.
+/// Takes no instructions. The disks need no driver, so they are read without PawnIO too.
 pub fn helper(mut out: impl Write) {
     let cpu = Cpu::open();
     let board = Board::open();
+    let missing = cpu.as_ref().err().copied();
     let mut cpu = match (cpu, &board) {
         (Ok(c), _) => Some(c),
         (Err(_), Some(_)) => None,
-        (Err(e), None) => { let _ = writeln!(out, "error {e}"); return; }
+        (Err(e), None) if super::device::helper_disks().is_empty() => { let _ = writeln!(out, "error {e}"); return; }
+        (Err(_), None) => None,
     };
+    if let Some(e) = missing && writeln!(out, "missing {e}").is_err() { return; }
+    // A sleeping hard disk can take seconds to answer, so the disks get their own thread.
+    let (tx, disks) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while tx.send(super::device::helper_disks()).is_ok() { std::thread::sleep(std::time::Duration::from_secs(60)); }
+    });
     loop {
         let mut lines = vec![];
+        if let Ok(d) = disks.try_recv() {
+            lines.extend(d);
+            lines.push("disks ready 1".into());
+        }
         if let Some(c) = cpu.as_mut() { c.read(&mut lines); }
         if let Some(b) = &board { b.read(&mut lines); }
         if !send(&mut out, &lines) { return; }

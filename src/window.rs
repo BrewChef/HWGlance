@@ -14,7 +14,7 @@ const HOT: Color32 = Color32::from_rgb(240, 95, 85);
 enum Message {
     Hardware(Vec<Section>),
     NewRelease(update::Release),
-    Pulse { sensors: Vec<Reading>, uptime: Option<String>, own: Option<(u64, f64)>, hints: Vec<Hint>, usage: UsageSnapshot },
+    Pulse { sensors: Vec<Reading>, uptime: Option<String>, own: Option<(u64, f64)>, hints: Vec<Hint>, usage: UsageSnapshot, disks_need_admin: bool },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -42,6 +42,7 @@ struct App {
     history: HashMap<String, VecDeque<f64>>,
     /// Processes are only read while the Usage page is open.
     want_processes: Arc<AtomicBool>,
+    disks_need_admin: bool,
 }
 
 pub fn start(network: bool) -> eframe::Result {
@@ -80,24 +81,26 @@ pub fn start(network: bool) -> eframe::Result {
             let mut s = collect::Sensors::default();
             s.read();
             let mut language = lang::get();
+            let mut disks_ready = false;
             let mut own = collect::SelfUsage::default();
             own.read();
             let mut usage = collect::Usage::default();
             usage.read(false);
             loop {
                 let _ = woken.recv_timeout(Duration::from_secs(1));
-                if lang::get() != language {
-                    language = lang::get();
+                // The helper's first look at the disks adds to the Storage page.
+                if lang::get() != language || elevate::disks_ready() != disks_ready {
+                    (language, disks_ready) = (lang::get(), elevate::disks_ready());
                     if tx.send(Message::Hardware(collect::collect())).is_err() { return; }
                 }
                 if tx.send(Message::Pulse { sensors: s.read(), uptime: collect::uptime(), own: own.read(), hints: collect::hints(),
-                    usage: usage.read(want.load(Ordering::Relaxed)) }).is_err() { return; }
+                    usage: usage.read(want.load(Ordering::Relaxed)), disks_need_admin: collect::disks_need_admin() }).is_err() { return; }
                 ctx.request_repaint();
             }
         });
         Ok(Box::new(App { rx, hw: vec![], rows: vec![], page: Page::Overview, show_private: false,
             search: String::new(), status: String::new(), own: None, hints: vec![], new_release: None, wake,
-            usage: UsageSnapshot::default(), history: HashMap::new(), want_processes }))
+            usage: UsageSnapshot::default(), history: HashMap::new(), want_processes, disks_need_admin: false }))
     }))
 }
 
@@ -116,8 +119,8 @@ impl App {
                     if !valid { self.page = Page::Overview; }
                 }
                 Message::NewRelease(n) => self.new_release = Some(n),
-                Message::Pulse { sensors: v, uptime, own, hints, usage } =>
- {
+                Message::Pulse { sensors: v, uptime, own, hints, usage, disks_need_admin } => {
+                    self.disks_need_admin = disks_need_admin;
                     self.own = own;
                     self.hints = hints;
                     self.remember(&v, &usage);
@@ -362,6 +365,8 @@ impl App {
         }
         if access != collect::PowerAccess::Admin { return; }
         let state = elevate::state();
+        // The helper runs, for the disks or the motherboard, but the processor's sensors are out of reach.
+        if let Some(why) = elevate::cpu_missing().filter(|_| state == elevate::State::On) { ui.weak(why); return; }
         let waiting = state == elevate::State::Asking || state == elevate::State::On;
         // Linux shows the processor temperature among its ordinary sensors; Windows gets it from the helper.
         if cfg!(windows) {
@@ -380,15 +385,7 @@ impl App {
                 } else if waiting {
                     ui.weak(tr("Waiting…"));
                 } else {
-                    let tip = if cfg!(windows) {
-                        tr("Asks Windows for administrator approval. Only a small helper runs with administrator rights, it only reads, and it stops when HWGlance closes.")
-                    } else {
-                        tr("Asks for the administrator password. Only a small helper runs with administrator rights, and it stops when HWGlance closes.")
-                    };
-                    if ui.small_button(tr("Show")).on_hover_text(tip).clicked() {
-                        let ctx = ui.ctx().clone();
-                        elevate::start(move || ctx.request_repaint());
-                    }
+                    if ui.small_button(tr("Show")).on_hover_text(admin_tip()).clicked() { start_helper(ui); }
                     ui.weak(tr("Requires administrator"));
                 }
             });
@@ -413,6 +410,20 @@ impl App {
                 bar(ui, share / 100.0, load_color(share));
             }
         }
+    }
+
+    /// On the Storage page: SATA disks only tell administrators about their health.
+    fn disk_button(&self, ui: &mut egui::Ui, section: &str) {
+        if section != tr("Storage") || !self.disks_need_admin { return; }
+        let state = elevate::state();
+        if state == elevate::State::On { return; }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if state == elevate::State::Asking { ui.weak(tr("Waiting…")); return; }
+            if ui.button(tr("Show health of all disks")).on_hover_text(admin_tip()).clicked() { start_helper(ui); }
+            ui.weak(tr("Requires administrator"));
+        });
+        if let elevate::State::Failed(why) = state { ui.weak(why); }
     }
 
     fn language_menu(&mut self, ui: &mut egui::Ui) {
@@ -469,6 +480,19 @@ impl App {
     }
 }
 
+fn admin_tip() -> &'static str {
+    tr(if cfg!(windows) {
+        "Asks Windows for administrator approval. Only a small helper runs with administrator rights, it only reads, and it stops when HWGlance closes."
+    } else {
+        "Asks for the administrator password. Only a small helper runs with administrator rights, and it stops when HWGlance closes."
+    })
+}
+
+fn start_helper(ui: &egui::Ui) {
+    let ctx = ui.ctx().clone();
+    elevate::start(move || ctx.request_repaint());
+}
+
 fn is_main_probe(name: &str) -> bool {
     ["SYSTIN", "System", "Motherboard", "Composite", "Tctl", "Package id 0", "edge"].contains(&name)
 }
@@ -518,6 +542,7 @@ impl eframe::App for App {
                 Page::Section(i) => {
                     let s = &self.hw[i];
                     ui.heading(&s.name);
+                    self.disk_button(ui, &s.name);
                     for (j, e) in s.devices.iter().enumerate() {
                         ui.add_space(12.0);
                         if e.name != s.name {
@@ -529,6 +554,7 @@ impl eframe::App for App {
                 Page::Device(i, j) => {
                     let e = &self.hw[i].devices[j];
                     ui.heading(&e.name);
+                    self.disk_button(ui, &self.hw[i].name);
                     ui.add_space(8.0);
                     self.field_table(ui, (i, j), e);
                 }

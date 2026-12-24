@@ -103,10 +103,11 @@ mod test {
     #[test]
     fn nothing_untranslated() {
         let mut missing = vec![];
-        for src in [include_str!("collect/linux.rs"), include_str!("report.rs"), include_str!("window.rs")] {
+        for src in [include_str!("collect/linux.rs"), include_str!("collect/windows.rs"), include_str!("report.rs"), include_str!("window.rs")] {
             for call in ["tr(\"", "trf(\"", ".add(\"", ".add_opt(\"", ".private(\"", "Device::new(\""] {
-                for part in src.split(call).skip(1) {
-                    let text = part.split('"').next().unwrap().to_string();
+                // An escaped quote is part of the text, not its end.
+                for part in src.replace("\\\"", "\u{1}").split(call).skip(1) {
+                    let text = part.split('"').next().unwrap().replace('\u{1}', "\"");
                     if !table().contains_key(text.as_str()) { missing.push(text); }
                 }
             }

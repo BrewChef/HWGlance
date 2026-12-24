@@ -79,6 +79,11 @@ pub fn collect() -> Vec<Section> {
 // ───────────────────────── System ─────────────────────────
 
 
+/// Linux gives disk temperatures to everyone; the rest is not read here yet.
+pub fn disks_need_admin() -> bool {
+    false
+}
+
 pub fn uptime() -> Option<String> {
     read(path("/proc/uptime"))?.split(' ').next()?.parse().ok().map(duration)
 }

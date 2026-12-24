@@ -34,6 +34,8 @@ Start it from the menu, or run it in a terminal, which also works over SSH:
 
 On Windows the System page shows what you need before a reinstall: whether Windows is activated, and your product key. Tick **Show serial numbers, keys and addresses** to see it. With a digital license there is no key of your own to keep, and the page says so. A report saved while the box is ticked contains the key, so do not share that one.
 
+The Storage page on Windows shows how worn each disk is and whether it reports errors. NVMe disks tell this to everyone; SATA disks only to administrators, so press **Show health of all disks** and approve the prompt. The Security page shows Secure Boot, the security chip (TPM) and BitLocker.
+
 The Usage page shows what the machine is doing right now: processor, graphics, memory, disks, network and the most active programs.
 
 No root access is needed. A few values, such as the processor's power use, need administrator rights. HWGlance marks them, and a button asks for your password through the system's own dialog. Only a small helper then runs as administrator: it reads a fixed list of values, takes no instructions from the window and stops when HWGlance closes. This needs `pkexec`, which the package recommends. If a driver is missing, the overview says so and suggests a fix.
@@ -57,7 +59,7 @@ Needs Rust 1.95 or newer:
 `packaging/build-deb.sh` builds the package.
 
 - `src/model.rs`: the shared data model
-- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev, `windows.rs` reads WMI. `common.rs` holds what they share
+- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev, `windows.rs` reads WMI, and `device.rs` asks devices directly. `smart.rs` reads disk health. `common.rs` holds what they share
 - `src/window.rs`: the interface (egui)
 - `src/report.rs`: text, HTML and JSON
 - `src/lang.rs` and `src/lang/`: languages. A new one is a single translation table
