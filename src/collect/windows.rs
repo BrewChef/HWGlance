@@ -803,9 +803,9 @@ mod test {
     /// Windows reports the last five characters itself, which checks the decoding on a real installation.
     #[test]
     fn decoded_key_matches_windows() {
-        let (Some((_, ending, channel)), Some(key)) = (license_in_use(), stored_key()) else { return };
+        let (Some((_, ending, channel)), Some(key)) = (license_in_use(), stored_key()) else { return println!("not compared: no key stored") };
         // Windows blanks the stored key for some volume licenses.
-        if key.starts_with("BBBBB") { return; }
+        if key.starts_with("BBBBB") { return println!("not compared: the stored key is blanked") }
         println!("compared with a {channel} key ending in {ending}");
         assert!(key.ends_with(&ending), "the decoded key does not end in {ending}");
     }
