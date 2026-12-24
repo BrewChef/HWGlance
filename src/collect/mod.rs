@@ -2,10 +2,12 @@
 mod common;
 #[cfg(any(windows, test))]
 mod product_key;
+#[cfg(any(windows, test))]
+mod smart;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
+pub use linux::{SelfUsage, Sensors, Usage, clock, collect, disks_need_admin, helper, hints, uptime};
 
 #[cfg(windows)]
 mod windows;
@@ -14,7 +16,9 @@ mod winperf;
 #[cfg(windows)]
 mod pawnio;
 #[cfg(windows)]
-pub use windows::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
+mod device;
+#[cfg(windows)]
+pub use windows::{SelfUsage, Sensors, Usage, clock, collect, disks_need_admin, helper, hints, uptime};
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod other {
@@ -37,6 +41,9 @@ mod other {
         None
     }
     pub fn helper() {}
+    pub fn disks_need_admin() -> bool {
+        false
+    }
     #[derive(Default)]
     pub struct Usage;
     impl Usage {
@@ -60,7 +67,7 @@ mod other {
     }
 }
 #[cfg(not(any(target_os = "linux", windows)))]
-pub use other::{SelfUsage, Sensors, Usage, clock, collect, helper, hints, uptime};
+pub use other::{SelfUsage, Sensors, Usage, clock, collect, disks_need_admin, helper, hints, uptime};
 
 /// How the processor's power use can be read on this system.
 #[derive(PartialEq)]

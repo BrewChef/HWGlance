@@ -1,3 +1,13 @@
+## 0.12.0
+
+- Windows: disk health on the Storage page: how much of the rated life is used, hours powered on, data written and errors, with a warning on the overview when a disk is wearing out or failing. NVMe disks show it at once; for SATA disks, press "Show health of all disks" and approve the Windows prompt. No extra driver is needed
+- Windows: disk temperatures on the overview and the Sensors page
+- Windows: new Security page with Secure Boot and its 2023 certificates, the security chip (TPM) and BitLocker for each drive
+- Windows: the PCIe link of graphics cards, NVMe disks and other PCI devices, now and at most
+- Windows: displays show resolution, refresh rate, the highest refresh rate, size and connection
+- Windows: laptop batteries show health, capacity now and when new, and charge cycles
+- Windows: the yearly version (such as 25H2) with the full build number, the install date, the processor's instruction sets and the date of the graphics driver
+
 ## 0.11.0
 
 - Windows: the System page shows whether Windows is activated and your product key, so you have it before a reinstall. The key is hidden until you tick "Show serial numbers, keys and addresses", also in reports

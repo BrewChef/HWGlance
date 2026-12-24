@@ -1,8 +1,10 @@
 //! Reads Windows Management Instrumentation (WMI) and Windows' own counters.
-//! Needs no administrator rights. Processor temperature, fans and voltages are not available:
-//! Windows only gives them to programs that install their own kernel driver.
+//! Needs no administrator rights. Processor temperature, fans, voltages and the health of SATA
+//! disks come from the administrator helper (see elevate.rs).
 use super::common::*;
+use super::device;
 use super::product_key::{self, Installed};
+use super::smart::{self, Health, Verdict};
 use super::winperf::{self, Pdh};
 use crate::lang::{date, dec, tr, trf};
 use crate::model::*;
@@ -77,7 +79,7 @@ fn ghz(mhz: u64) -> String {
 pub fn collect() -> Vec<Section> {
     // Windows' license service can take seconds to wake up, so it is asked while the rest is read.
     let license = std::thread::spawn(license);
-    let mut all = vec![system(), processor(), motherboard(), memory(), graphics(), displays(), storage(), network(), audio(), battery(), usb(), pci()];
+    let mut all = vec![system(), security(), processor(), motherboard(), memory(), graphics(), displays(), storage(), network(), audio(), battery(), usb(), pci()];
     if let Ok(l) = license.join() { all[0].devices[0].fields.extend(l.fields); }
     all.into_iter()
         .filter(|s| !s.devices.is_empty())
@@ -110,17 +112,83 @@ pub fn helper() {
 // ───────────────────────── System and processor ─────────────────────────
 
 fn system() -> Section {
-    let os = query("SELECT Caption, Version, BuildNumber, OSArchitecture, CSName FROM Win32_OperatingSystem");
+    let os = query("SELECT Caption, Version, InstallDate, OSArchitecture, CSName FROM Win32_OperatingSystem");
     let mut e = Device::new("System");
     let name = os.first().and_then(|r| text(r, "Caption")).unwrap_or("Windows".into());
     e.add("Distribution", name.as_str());
     if let Some(r) = os.first() {
-        e.add_opt("Version", text(r, "Version"));
+        // "25H2 (10.0.26200.7462)": the name people use, and the number that tells which updates are in.
+        let update = registry_number(WINDOWS, "UBR").map(|n| format!(".{n}")).unwrap_or_default();
+        e.add_opt("Version", text(r, "Version").map(|v| match registry_text(WINDOWS, "DisplayVersion") {
+            Some(name) => format!("{name} ({v}{update})"),
+            None => format!("{v}{update}"),
+        }));
+        // Windows sets this date anew when it moves to a new yearly version.
+        e.add_opt("Installed or last upgraded", text(r, "InstallDate").and_then(|d| wmi_date(&d)));
         e.add_opt("Architecture", text(r, "OSArchitecture"));
         e.add_opt("Hostname", text(r, "CSName"));
     }
     e.add_opt("Uptime", uptime());
     Section { name: tr("System").into(), summary: name, devices: vec![e] }
+}
+
+const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+
+fn registry_text(key: &str, value: &str) -> Option<String> {
+    let b = registry(key, value, windows_sys::Win32::System::Registry::RRF_RT_REG_SZ)?;
+    let s = String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
+    Some(s.trim_matches(['\0', ' ']).to_string()).filter(|s| !s.is_empty())
+}
+
+fn registry_number(key: &str, value: &str) -> Option<u32> {
+    let b = registry(key, value, windows_sys::Win32::System::Registry::RRF_RT_REG_DWORD)?;
+    Some(u32::from_le_bytes(b.try_into().ok()?))
+}
+
+/// What protects the PC while it starts, and the files if it is lost.
+fn security() -> Section {
+    const SECURE_BOOT: &str = r"SYSTEM\CurrentControlSet\Control\SecureBoot";
+    let mut e = Device::new("Security");
+    let uefi = device::uefi();
+    e.add_opt("Boot mode", uefi.map(|u| if u { "UEFI" } else { "BIOS (legacy)" }.to_string()));
+    let on = registry_number(&format!(r"{SECURE_BOOT}\State"), "UEFISecureBootEnabled").map(|v| v == 1);
+    let boot = match on { Some(true) => "On", Some(false) => "Off", None => "Not available" };
+    e.add("Secure Boot", tr(boot));
+    if on == Some(true) {
+        let servicing = format!(r"{SECURE_BOOT}\Servicing");
+        let status = registry_text(&servicing, "UEFICA2023Status");
+        // 2 means that the PC already starts with the new certificate, whatever the update says.
+        let done = status.as_deref() == Some("Updated") || registry_number(&servicing, "WindowsUEFICA2023Capable") == Some(2);
+        let failed = registry_number(&servicing, "UEFICA2023Error").filter(|c| *c != 0);
+        e.add_opt("Secure Boot certificates", if done {
+            Some(tr("Updated (2023)").to_string())
+        } else if let Some(code) = failed {
+            Some(trf("The update to the 2023 certificates failed (error 0x{}). A BIOS update from the motherboard or PC maker may help.", &[&format!("{code:08X}")]))
+        } else {
+            match status.as_deref() {
+                Some("InProgress") => Some(tr("Windows is updating them to the 2023 certificates").to_string()),
+                Some(_) => Some(tr("Old (2011), and they expired in 2026. The PC still starts, but gets no new protection for startup. Windows Update normally replaces them.").to_string()),
+                None => None,
+            }
+        });
+    }
+    let tpm = device::tpm();
+    e.add("Security chip (TPM)", tpm.map(|v| trf("Version {}", &[&v])).unwrap_or(tr("Not found, or disabled in BIOS").into()));
+    let mut encrypted = 0;
+    let drives = device::bitlocker();
+    for (letter, state) in &drives {
+        let t = match state {
+            1 => "Encrypted", 2 => "Not encrypted", 3 => "Being encrypted", 4 => "Being decrypted",
+            5 => "Encrypted, but the protection is paused", 6 => "Encrypted and locked",
+            8 => "Encrypted, but not protected until BitLocker is turned on", _ => continue,
+        };
+        if matches!(state, 1 | 6) { encrypted += 1; }
+        e.add(&trf("BitLocker {}:", &[letter]), tr(t));
+    }
+    let mut summary = vec![format!("Secure Boot: {}", tr(boot).to_lowercase())];
+    if let Some(v) = tpm { summary.push(format!("TPM {v}")); }
+    if encrypted > 0 { summary.push(trf("{} encrypted drives", &[&encrypted])); }
+    Section { name: tr("Security").into(), summary: summary.join(", "), devices: vec![e] }
 }
 
 fn registry(key: &str, value: &str, kind: u32) -> Option<Vec<u8>> {
@@ -146,12 +214,11 @@ fn license_in_use() -> Option<(bool, String, String)> {
 
 fn stored_key() -> Option<String> {
     use windows_sys::Win32::System::Registry::RRF_RT_REG_BINARY;
-    product_key::decode(&registry(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DigitalProductId", RRF_RT_REG_BINARY)?)
+    product_key::decode(&registry(WINDOWS, "DigitalProductId", RRF_RT_REG_BINARY)?)
 }
 
 /// What the owner needs to know before reinstalling Windows.
 fn license() -> Device {
-    use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
     let mut e = Device::new("System");
     let mut shown = String::new();
     if let Some((activated, ending, channel)) = license_in_use() {
@@ -172,8 +239,7 @@ fn license() -> Device {
     }
     let firmware = query("SELECT OA3xOriginalProductKey FROM SoftwareLicensingService").first().and_then(|r| text(r, "OA3xOriginalProductKey"));
     // Windows' own copy can be a key from before an upgrade, which a digital license has since replaced.
-    let backup = registry(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform", "BackupProductKeyDefault", RRF_RT_REG_SZ)
-        .map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_matches(['\0', ' ']).to_string())
+    let backup = registry_text(&format!(r"{WINDOWS}\SoftwareProtectionPlatform"), "BackupProductKeyDefault")
         .filter(|k| k.len() == 29 && !product_key::is_general(k) && *k != shown && Some(k) != firmware.as_ref());
     if firmware.as_ref() != Some(&shown) { e.private("Product key from the PC maker", firmware); }
     e.private("Other key stored in Windows", backup);
@@ -195,12 +261,20 @@ fn processor() -> Section {
         e.add_opt("L2 cache", num(&r, "L2CacheSize").filter(|k| *k > 0).map(|k| gib(k * 1024)));
         e.add_opt("L3 cache", num(&r, "L3CacheSize").filter(|k| *k > 0).map(|k| gib(k * 1024)));
         e.add_opt("Family / model / stepping", text(&r, "Caption"));
+        e.add("Instruction sets", instruction_sets().join(", "));
         e.add_opt("Virtualization", text(&r, "VirtualizationFirmwareEnabled")
             .map(|v| tr(if v == "true" { "Enabled" } else { "Not available, or disabled in BIOS" }).to_string()));
         summary = trf("{} ({} cores / {} threads)", &[&model, &c, &t]);
         devices.push(e);
     }
     Section { name: tr("Processor").into(), summary, devices }
+}
+
+fn instruction_sets() -> Vec<&'static str> {
+    use std::arch::is_x86_feature_detected as has;
+    [("SSE4.2", has!("sse4.2")), ("AVX", has!("avx")), ("AVX2", has!("avx2")), ("AVX-512", has!("avx512f")),
+        ("AVX-VNNI", has!("avxvnni")), ("AES", has!("aes")), ("SHA", has!("sha")), ("FMA3", has!("fma"))]
+        .into_iter().filter(|(_, yes)| *yes).map(|(n, _)| n).collect()
 }
 
 // ───────────────────────── Motherboard and memory ─────────────────────────
@@ -351,10 +425,17 @@ fn vendor_name(id: u16) -> String {
     }
 }
 
+/// "PCIe 4.0 x4", with the most the device can do when that is more.
+fn pcie(id: &str) -> Option<String> {
+    let (now, max) = device::pcie_link(id)?;
+    let name = |(generation, lanes): (u32, u32)| format!("PCIe {generation}.0 x{lanes}");
+    Some(if now == max { name(now) } else { trf("{} now (max {})", &[&name(now), &name(max)]) })
+}
+
 fn graphics() -> Section {
     let nv = nvidia_smi("name,memory.total,driver_version,vbios_version");
     let mut devices = vec![];
-    for r in query("SELECT Name, DriverVersion, AdapterRAM, PNPDeviceID, VideoProcessor FROM Win32_VideoController") {
+    for r in query("SELECT Name, DriverVersion, DriverDate, AdapterRAM, PNPDeviceID, VideoProcessor FROM Win32_VideoController") {
         let name = text(&r, "Name").unwrap_or(tr("Unknown device").into());
         // Virtual display adapters from remote desktop tools are not hardware.
         let id = text(&r, "PNPDeviceID").unwrap_or_default();
@@ -373,6 +454,12 @@ fn graphics() -> Section {
                 e.add_opt("Driver version", text(&r, "DriverVersion"));
             }
         }
+        e.add_opt("Driver date", text(&r, "DriverDate").and_then(|d| wmi_date(&d)));
+        // Graphics cards drop to a slower link when idle, which would look like a fault without a word about it.
+        e.add_opt("PCIe link", device::pcie_link(&id).and_then(|(now, max)| {
+            let link = pcie(&id)?;
+            Some(if now.0 < max.0 { trf("{}. The speed drops when the card is idle.", &[&link]) } else { link })
+        }));
         if let Some((v, d)) = pci_ids_of(&id) {
             e.add("Manufacturer", vendor_name(v));
             e.add("Device ID", format!("{v:04x}:{d:04x}"));
@@ -385,9 +472,23 @@ fn graphics() -> Section {
 
 fn displays() -> Section {
     let mut devices = vec![];
-    for r in query_in(Some("root\\WMI"), "SELECT UserFriendlyName, ManufacturerName, YearOfManufacture, SerialNumberID FROM WmiMonitorID") {
+    let screens = device::screens();
+    let sizes = query_in(Some("root\\WMI"), "SELECT InstanceName, MaxHorizontalImageSize, MaxVerticalImageSize FROM WmiMonitorBasicDisplayParams");
+    for r in query_in(Some("root\\WMI"), "SELECT InstanceName, UserFriendlyName, ManufacturerName, YearOfManufacture, SerialNumberID FROM WmiMonitorID") {
         let name = text(&r, "UserFriendlyName").unwrap_or(tr("Display").into());
         let mut e = Device::new(&name);
+        let id = text(&r, "InstanceName").unwrap_or_default().to_uppercase();
+        // WMI adds "_0" to the device's own name.
+        if let Some(s) = screens.iter().find(|s| id.rsplit_once('_').is_some_and(|(i, _)| i == s.id)) {
+            e.add_opt("Connection", s.connection.map(|c| tr(c).to_string()));
+            e.add("Resolution now", trf("{} × {} at {} Hz", &[&s.width, &s.height, &s.hz.round()]));
+            if s.max_hz as f64 > s.hz.round() { e.add("Highest refresh rate", format!("{} Hz", s.max_hz)); }
+        }
+        let size = sizes.iter().find(|x| text(x, "InstanceName").is_some_and(|i| i.to_uppercase() == id));
+        if let Some((w, h)) = size.and_then(|x| Some((num(x, "MaxHorizontalImageSize")?, num(x, "MaxVerticalImageSize")?))).filter(|(w, h)| *w > 0 && *h > 0) {
+            let inches = (w as f64).hypot(h as f64) / 2.54;
+            e.add("Size", trf("{} inch ({} × {} cm)", &[&format!("{inches:.1}").replace('.', dec()), &w, &h]));
+        }
         e.add_opt("Manufacturer code", text(&r, "ManufacturerName"));
         e.add_opt("Year of manufacture", text(&r, "YearOfManufacture"));
         e.private("Serial number", text(&r, "SerialNumberID"));
@@ -397,32 +498,144 @@ fn displays() -> Section {
     Section { name: tr("Displays").into(), summary, devices }
 }
 
+fn physical_disks() -> Vec<Row> {
+    let mut list = query_in(Some("root\\Microsoft\\Windows\\Storage"),
+        "SELECT DeviceId, FriendlyName, MediaType, BusType, Size, SerialNumber, FirmwareVersion, HealthStatus FROM MSFT_PhysicalDisk");
+    list.sort_by_key(|r| text(r, "DeviceId").and_then(|d| d.parse::<u32>().ok()).unwrap_or(99));
+    list
+}
+
+/// "Disk 0: Kingston 2.05 TB NVMe"
+fn disk_name(r: &Row) -> String {
+    let (bus, media) = (num(r, "BusType").unwrap_or(0), num(r, "MediaType").unwrap_or(0));
+    let short = tr(match bus { NVME => "NVMe", 7 => "USB", _ if media == SSD => "SSD", _ if media == 3 => "HDD", _ => "Disk" });
+    let label = [disk_maker(&text(r, "FriendlyName").unwrap_or_default()).unwrap_or_default(), gb(num(r, "Size").unwrap_or(0)), short.to_string()]
+        .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+    trf("Disk {}: {}", &[&text(r, "DeviceId").unwrap_or_default(), &label])
+}
+
+// Numbers Windows uses for the kind of disk.
+const NVME: u64 = 17;
+const SATA: u64 = 11;
+const SSD: u64 = 4;
+
+/// A disk and what is known about its health.
+#[derive(Clone)]
+struct DiskHealth {
+    id: u32,
+    name: String,
+    bus: u64,
+    solid_state: bool,
+    /// Windows' own opinion: 0 healthy, 1 warning, 2 unhealthy.
+    windows: Option<u64>,
+    limit: Option<f64>,
+    health: Option<Health>,
+}
+
+impl DiskHealth {
+    fn verdict(&self) -> Option<Verdict> {
+        let own = self.health.as_ref().map(|h| smart::verdict(h, self.solid_state));
+        match (self.windows, own) {
+            (Some(2), _) => Some(Verdict::Failing),
+            (Some(1), None | Some(Verdict::Good)) => Some(Verdict::Worn),
+            (Some(0), None) => Some(Verdict::Good),
+            (_, own) => own,
+        }
+    }
+
+    fn add_fields(&self, e: &mut Device) {
+        e.add_opt("Health", self.verdict().map(|v| tr(match v {
+            Verdict::Good if self.health.is_none() => "Windows reports no problems",
+            Verdict::Good => "Good",
+            Verdict::Worn => "Showing wear or errors. Plan to replace the disk.",
+            Verdict::Failing => "Failing. Copy your files to another disk now.",
+        }).to_string()));
+        let Some(h) = &self.health else { return };
+        let get = |k: &str| h.get(k).copied();
+        let count = |k: &str| get(k).map(|v| format!("{v:.0}"));
+        e.add_opt("Rated life used", get("used").map(|v| format!("{v:.0} %")));
+        e.add_opt("Spare capacity", get("spare").map(|v| match get("spare-min") {
+            Some(min) => trf("{} % (the disk warns below {} %)", &[&v, &min]),
+            None => format!("{v:.0} %"),
+        }));
+        e.add_opt("Powered on", get("hours").map(|v| trf("{} hours ({} days in all)", &[&v, &(v / 24.0).round()])));
+        e.add_opt("Times started", count("starts"));
+        e.add_opt("Data written", get("written").map(|v| gb(v as u64)));
+        e.add_opt("Sudden power losses", count("cuts"));
+        e.add_opt("Data errors", count("errors"));
+        e.add_opt("Replaced sectors", count("reallocated"));
+        if !self.solid_state {
+            e.add_opt("Unstable sectors", count("pending"));
+            e.add_opt("Unreadable sectors", count("uncorrectable"));
+        }
+    }
+}
+
+/// Every disk's health. The list is read again each minute and the values every fifth second:
+/// often enough for a temperature, without keeping the disks busy.
+fn disk_health() -> Vec<DiskHealth> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    #[derive(Default)]
+    struct Cache { listed: Option<Instant>, read: Option<Instant>, language: Option<crate::lang::Lang>, disks: Vec<DiskHealth> }
+    static CACHE: Mutex<Cache> = Mutex::new(Cache { listed: None, read: None, language: None, disks: vec![] });
+    let Ok(mut c) = CACHE.lock() else { return vec![] };
+    let old = |t: Option<Instant>, s| t.is_none_or(|t| t.elapsed() >= Duration::from_secs(s));
+    if old(c.listed, 60) || c.language != Some(crate::lang::get()) {
+        c.disks = physical_disks().iter().filter_map(|r| {
+            let id = text(r, "DeviceId")?.parse().ok()?;
+            let bus = num(r, "BusType").unwrap_or(0);
+            Some(DiskHealth { id, name: disk_name(r), bus, solid_state: bus == NVME || num(r, "MediaType") == Some(SSD),
+                windows: num(r, "HealthStatus"), limit: device::disk_limit(id), health: None })
+        }).collect();
+        (c.listed, c.read, c.language) = (Some(Instant::now()), None, Some(crate::lang::get()));
+    }
+    if old(c.read, 5) {
+        for d in c.disks.iter_mut().filter(|d| d.bus == NVME) { d.health = device::nvme_health(d.id); }
+        c.read = Some(Instant::now());
+    }
+    let mut disks = c.disks.clone();
+    drop(c);
+    // The rest comes from the helper as ("disk", "<number>/<what>", value).
+    let mut helper: HashMap<u32, Health> = HashMap::new();
+    for (_, name, v) in crate::elevate::values().into_iter().filter(|(kind, _, _)| kind == "disk") {
+        let Some((id, what)) = name.split_once('/') else { continue };
+        if let Ok(id) = id.parse() { helper.entry(id).or_default().insert(what.to_string(), v); }
+    }
+    for d in disks.iter_mut().filter(|d| d.health.is_none()) { d.health = helper.remove(&d.id); }
+    disks
+}
+
+/// Whether a disk has more to tell, but only to administrators.
+pub fn disks_need_admin() -> bool {
+    disk_health().iter().any(|d| d.health.is_none() && (d.bus == SATA || d.bus == NVME))
+}
+
 fn storage() -> Section {
-    let disks = query_in(Some("root\\Microsoft\\Windows\\Storage"),
-        "SELECT DeviceId, FriendlyName, MediaType, BusType, Size, SerialNumber, FirmwareVersion FROM MSFT_PhysicalDisk");
+    let health = disk_health();
+    let drives = query("SELECT Index, PNPDeviceID FROM Win32_DiskDrive");
     let parts = query_in(Some("root\\Microsoft\\Windows\\Storage"), "SELECT DiskNumber, DriveLetter, Size FROM MSFT_Partition");
     let volumes = Disks::new_with_refreshed_list().ok();
     let mut devices = vec![];
     let mut summary = vec![];
-    let mut list: Vec<Row> = disks;
-    list.sort_by_key(|r| text(r, "DeviceId").and_then(|d| d.parse::<u32>().ok()).unwrap_or(99));
-    for r in list {
+    for r in physical_disks() {
         let id = text(&r, "DeviceId").unwrap_or_default();
         let model = text(&r, "FriendlyName").unwrap_or_default();
         let size = num(&r, "Size").unwrap_or(0);
         let bus = num(&r, "BusType").unwrap_or(0);
         let media = num(&r, "MediaType").unwrap_or(0);
-        let short = tr(match bus { 17 => "NVMe", 7 => "USB", _ if media == 4 => "SSD", _ if media == 3 => "HDD", _ => "Disk" });
-        let kind = tr(match bus { 17 => "NVMe SSD", 7 => "USB storage", _ if media == 4 => "SSD (SATA/SAS)", _ if media == 3 => "Hard disk", _ => "Disk" });
-        let label = [disk_maker(&model).unwrap_or_default(), gb(size), short.to_string()].into_iter()
-            .filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
-        let mut e = Device::new(trf("Disk {}: {}", &[&id, &label]));
+        let kind = tr(match bus { NVME => "NVMe SSD", 7 => "USB storage", _ if media == 4 => "SSD (SATA/SAS)", _ if media == 3 => "Hard disk", _ => "Disk" });
+        let mut e = Device::new(disk_name(&r));
         e.add("Model", model.as_str());
         e.add("Type", kind);
         e.add("Size", format!("{} ({})", gb(size), gib(size)));
-        e.add_opt("Connected to", match bus { 17 => Some("NVMe".into()), 11 => Some("SATA".into()), 7 => Some("USB".into()), 8 => Some("RAID".into()), _ => None });
+        e.add_opt("Connected to", match bus {
+            NVME => drives.iter().find(|d| text(d, "Index").as_deref() == Some(id.as_str()))
+                .and_then(|d| pcie(&text(d, "PNPDeviceID")?)).or(Some("NVMe".into())),
+            SATA => Some("SATA".into()), 7 => Some("USB".into()), 8 => Some("RAID".into()), _ => None });
         e.add_opt("Firmware", text(&r, "FirmwareVersion"));
         e.private("Serial number", text(&r, "SerialNumber"));
+        if let Some(h) = health.iter().find(|h| h.id.to_string() == id) { h.add_fields(&mut e); }
         for p in parts.iter().filter(|p| text(p, "DiskNumber").as_deref() == Some(id.as_str())) {
             let letter = text(p, "DriveLetter").filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_alphabetic()));
             let psize = num(p, "Size").unwrap_or(0);
@@ -501,13 +714,29 @@ fn audio() -> Section {
 
 fn battery() -> Section {
     let mut devices = vec![];
-    for r in query("SELECT Name, EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery") {
+    let mut summary = String::new();
+    let list = device::batteries();
+    for (i, r) in query("SELECT Name, EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery").into_iter().enumerate() {
         let mut e = Device::new(text(&r, "Name").unwrap_or(tr("Battery").into()));
         e.add_opt("Charge level", num(&r, "EstimatedChargeRemaining").map(|c| format!("{c} %")));
         e.add_opt("Status", num(&r, "BatteryStatus").map(|s| tr(match s { 2 => "Charging", 1 => "Discharging", 3 => "Fully charged", _ => "Not charging" }).to_string()));
+        // Two batteries can have the same name, so the order decides unless a name matches exactly one.
+        let name = text(&r, "Name").unwrap_or_default();
+        let named: Vec<_> = list.iter().filter(|b| b.name == name).collect();
+        if let Some(b) = if named.len() == 1 { Some(named[0]) } else { list.get(i) } {
+            e.add("Manufacturer", b.maker.as_str());
+            e.add("Chemistry", b.chemistry.as_str());
+            if let Some((now, new)) = b.capacity {
+                let health = (now as f64 / new as f64 * 100.0).round();
+                e.add("Capacity now / new", format!("{:.1} / {:.1} Wh", now as f64 / 1000.0, new as f64 / 1000.0).replace('.', dec()));
+                e.add("Battery health", format!("{health} %"));
+                if summary.is_empty() { summary = trf("{} % of original capacity", &[&health]); }
+            }
+            if b.cycles > 0 { e.add("Charge cycles", b.cycles.to_string()); }
+        }
         devices.push(e);
     }
-    Section { name: tr("Battery").into(), summary: String::new(), devices }
+    Section { name: tr("Battery").into(), summary, devices }
 }
 
 fn usb() -> Section {
@@ -536,6 +765,7 @@ fn pci() -> Section {
         let listed = pci_ids::Device::from_vid_pid(v, d).map(|x| x.name().to_string());
         let mut e = Device::new(format!("{} {}", vendor_name(v), listed.or(text(&r, "Name")).unwrap_or_default()));
         e.add_opt("Type", text(&r, "PNPClass"));
+        e.add_opt("PCIe link", pcie(&id));
         e.add("Device ID", format!("{v:04x}:{d:04x}"));
         devices.push(e);
     }
@@ -547,6 +777,13 @@ fn pci() -> Section {
 /// Devices Windows has no working driver for, and badly placed memory modules.
 pub fn hints() -> Vec<Hint> {
     let mut out = vec![];
+    for d in disk_health() {
+        match d.verdict() {
+            Some(Verdict::Failing) => out.push(Hint { text: trf("{} is failing. Copy your files to another disk now, and replace it.", &[&d.name]), command: None }),
+            Some(Verdict::Worn) => out.push(Hint { text: trf("{} shows wear or errors. Make sure you have a backup, and plan to replace it.", &[&d.name]), command: None }),
+            _ => {}
+        }
+    }
     for r in query("SELECT Name, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0").iter().take(5) {
         // 22 means the user disabled the device on purpose.
         if num(r, "ConfigManagerErrorCode") == Some(22) { continue; }
@@ -664,6 +901,10 @@ impl Sensors {
         }
         // Processor and motherboard sensors, once the PawnIO helper runs.
         out.extend(crate::elevate::values().into_iter().filter_map(|(kind, name, v)| helper_reading(&kind, &name, v)));
+        for d in disk_health() {
+            let Some(t) = d.health.as_ref().and_then(|h| h.get("temp")) else { continue };
+            out.push(Reading { group: d.name, name: tr("Temperature").into(), value: *t, unit: "°C", limit: d.limit });
+        }
         let nv = nvidia_live(true);
         if let Some(p) = self.pdh.as_ref() {
             let skip = !nv.is_empty();

@@ -21,6 +21,8 @@ pub enum State {
 
 static STATE: Mutex<State> = Mutex::new(State::Off);
 static VALUES: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
+/// Why the helper runs without the processor's sensors, if it does.
+static MISSING: Mutex<Option<String>> = Mutex::new(None);
 /// Kept open while the window runs; the helper stops when it closes.
 #[cfg(target_os = "linux")]
 static LIFELINE: Mutex<Option<ChildStdin>> = Mutex::new(None);
@@ -31,6 +33,15 @@ pub fn state() -> State {
 
 fn set(s: State) {
     if let Ok(mut g) = STATE.lock() { *g = s; }
+}
+
+pub fn cpu_missing() -> Option<String> {
+    MISSING.lock().ok()?.as_ref().map(|m| tr(m).to_string())
+}
+
+/// Whether the helper has read the disks.
+pub fn disks_ready() -> bool {
+    VALUES.lock().is_ok_and(|g| g.as_ref().is_some_and(|g| g.contains_key("disks ready")))
 }
 
 /// Processor power in watts: the sum of the package zones.
@@ -69,6 +80,10 @@ fn follow(out: impl std::io::Read, repaint: &dyn Fn()) -> Result<bool, State> {
         let (Some(v), Some(k)) = (parts.next(), parts.next()) else { continue };
         if k == "error" {
             return Err(State::Failed(tr(v.replace('-', " ").as_str()).into()));
+        }
+        if k == "missing" {
+            if let Ok(mut m) = MISSING.lock() { *m = Some(v.replace('-', " ")); }
+            continue;
         }
         let Ok(v) = v.parse::<f64>() else { continue };
         if let Ok(mut g) = VALUES.lock() { g.get_or_insert_with(HashMap::new).insert(k.to_string(), v); }
