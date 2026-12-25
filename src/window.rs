@@ -455,9 +455,13 @@ impl App {
                 let id = ui.make_persistent_id(("tree", i));
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
                 if !search.is_empty() { state.set_open(true); }
-                state.show_header(ui, |ui| {
-                    ui.selectable_value(&mut self.page, Page::Section(i), &s.name);
-                }).body(|ui| {
+                let mut name_clicked = false;
+                let mut header = state.show_header(ui, |ui| {
+                    name_clicked = ui.selectable_value(&mut self.page, Page::Section(i), &s.name).clicked();
+                });
+                // The name works like the small arrow, as the groups on the Sensors page do, and also shows its page.
+                if name_clicked { header.toggle(); }
+                header.body(|ui| {
                     // A device named like its section is the section's own page, not a sub-item.
                     for (j, e) in s.devices.iter().enumerate().filter(|(_, e)| e.name != s.name && matches(e)) {
                         let r = ui.add(egui::Button::selectable(self.page == Page::Device(i, j), &e.name).truncate());
