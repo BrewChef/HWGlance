@@ -27,6 +27,34 @@ struct Row {
     a: Reading, min: f64, max: f64, sum: f64, n: u32, fresh: bool,
     /// (group, reading) in the order they were read.
     place: (usize, usize),
+    /// Lowest, highest and number of readings since the start; "Reset min/max" leaves these alone.
+    range: (f64, f64),
+    seen: u32,
+}
+
+impl Row {
+    /// An extra input on the motherboard's chip that is hot, but has not moved since the start.
+    /// Board makers leave some of these without a probe, and then they show a made-up number.
+    /// A real probe that is hot moves by a degree or two, and is then warned about as usual.
+    fn doubtful(&self) -> bool {
+        self.a.name.starts_with("AUXTIN") && self.a.unit == "°C"
+            && heat(&self.a, self.a.value) != Heat::Normal && self.range.1 - self.range.0 < 2.0
+    }
+
+    /// Half a minute without movement is enough to say so.
+    fn probably_not_connected(&self) -> bool {
+        self.doubtful() && self.seen >= 30
+    }
+
+    fn name(&self) -> String {
+        if self.probably_not_connected() { trf("{} (probably not connected)", &[&self.a.name]) } else { self.a.name.clone() }
+    }
+
+    fn color(&self, v: f64) -> Color32 {
+        if self.probably_not_connected() { return Color32::from_gray(130); }
+        if self.doubtful() { return Color32::from_gray(225); }
+        color(&self.a, v)
+    }
 }
 
 struct App {
@@ -138,7 +166,7 @@ impl App {
     }
 
     fn save(&mut self, kind: &str) {
-        let readings: Vec<Reading> = self.rows.iter().map(|r| r.a.clone()).collect();
+        let readings: Vec<Reading> = self.rows.iter().map(|r| Reading { name: r.name(), ..r.a.clone() }).collect();
         let t = if kind == "html" { report::html(&self.hw, &readings, self.show_private) }
             else { report::json(&self.hw, &readings, self.show_private) };
         let home = std::env::var("HOME").or(std::env::var("USERPROFILE")).unwrap_or(".".into());
@@ -194,7 +222,7 @@ impl App {
         // One temperature per device: the main probe when known, otherwise the highest.
         // Motherboard chips often have inputs without a probe, which show random numbers.
         let mut t: Vec<&Row> = vec![];
-        for r in self.rows.iter().filter(|r| r.a.unit == "°C") {
+        for r in self.rows.iter().filter(|r| r.a.unit == "°C" && !r.doubtful()) {
             match t.iter_mut().find(|x| x.a.group == r.a.group) {
                 Some(x) => {
                     let (new, old) = (is_main_probe(&r.a.name), is_main_probe(&x.a.name));
@@ -218,7 +246,7 @@ impl App {
         if t.is_empty() { ui.weak(tr("No temperature sensors found.")); }
         egui::Grid::new("temp").num_columns(2).striped(true).spacing([24.0, 8.0]).min_col_width(140.0).show(ui, |ui| {
             for r in t {
-                ui.label(RichText::new(r.a.format(r.a.value)).strong().size(17.0).color(color(&r.a, r.a.value)));
+                ui.label(RichText::new(r.a.format(r.a.value)).strong().size(17.0).color(r.color(r.a.value)));
                 ui.label(format!("{}{}", r.a.group, extras(&r.a.group)));
                 ui.end_row();
             }
@@ -246,11 +274,14 @@ impl App {
                     ui.end_row();
                     for r in &self.rows[i..end] {
                         ui.scope(|ui| {
-                            ui.set_width(210.0);
-                            ui.add(egui::Label::new(&r.a.name).truncate());
+                            ui.set_width(if r.probably_not_connected() { 270.0 } else { 210.0 });
+                            let label = ui.add(egui::Label::new(r.name()).truncate());
+                            if r.a.name.starts_with("AUXTIN") {
+                                label.on_hover_text(tr("An extra input on the motherboard's monitoring chip. The board maker decides what it measures, if anything. Without a probe it shows a number that means nothing."));
+                            }
                         });
                         for (nr, v) in [r.a.value, r.min, r.max, r.sum / r.n as f64].into_iter().enumerate() {
-                            let t = RichText::new(r.a.format(v)).color(color(&r.a, v));
+                            let t = RichText::new(r.a.format(v)).color(r.color(v));
                             ui.label(if nr == 0 { t.strong() } else { t });
                         }
                         ui.end_row();
@@ -492,9 +523,11 @@ fn update_rows(rows: &mut Vec<Row>, readings: Vec<Reading>) {
                 r.n += 1;
                 r.fresh = true;
                 r.place = place;
+                r.range = (r.range.0.min(a.value), r.range.1.max(a.value));
+                r.seen += 1;
                 r.a = a;
             }
-            None => rows.push(Row { min: a.value, max: a.value, sum: a.value, n: 1, fresh: true, place, a }),
+            None => rows.push(Row { min: a.value, max: a.value, sum: a.value, n: 1, fresh: true, place, range: (a.value, a.value), seen: 1, a }),
         }
     }
     rows.retain(|r| r.fresh); // e.g. a USB disk that was unplugged
@@ -518,10 +551,17 @@ fn is_main_probe(name: &str) -> bool {
     ["SYSTIN", "System", "Motherboard", "Composite", "Tctl", "Package id 0", "edge"].contains(&name)
 }
 
+#[derive(PartialEq)]
+enum Heat { Normal, Warm, Hot }
+
+fn heat(a: &Reading, v: f64) -> Heat {
+    if a.unit != "°C" { return Heat::Normal; }
+    let limit = a.limit.unwrap_or(95.0);
+    if v >= limit - 5.0 { Heat::Hot } else if v >= limit - 20.0 { Heat::Warm } else { Heat::Normal }
+}
+
 fn color(a: &Reading, v: f64) -> Color32 {
-    if a.unit != "°C" { return Color32::from_gray(225); }
-    let g = a.limit.unwrap_or(95.0);
-    if v >= g - 5.0 { HOT } else if v >= g - 20.0 { WARM } else { Color32::from_gray(225) }
+    match heat(a, v) { Heat::Hot => HOT, Heat::Warm => WARM, Heat::Normal => Color32::from_gray(225) }
 }
 
 impl eframe::App for App {
@@ -691,6 +731,25 @@ mod test {
 
     fn reading(group: &str, name: &str, value: f64) -> Reading {
         Reading { group: group.into(), name: name.into(), value, unit: "", limit: None }
+    }
+
+    /// AUXTIN0 on a B650 board without a probe: exactly 80 °C from start to end.
+    #[test]
+    fn an_input_without_a_probe_gives_no_warning() {
+        let feed = |values: &[f64], name: &str| {
+            let mut rows = vec![];
+            for v in values { update_rows(&mut rows, vec![Reading { unit: "°C", ..reading("Motherboard", name, *v) }]); }
+            rows.remove(0)
+        };
+        let still = feed(&[80.0; 40], "AUXTIN0");
+        assert!(still.probably_not_connected() && still.color(80.0) != WARM);
+        // Too early to say anything, but no warning either.
+        let early = feed(&[80.0; 5], "AUXTIN0");
+        assert!(!early.probably_not_connected() && early.color(80.0) != WARM);
+        // A real probe that heats up is warned about, and so is any other sensor.
+        assert!(feed(&[60.0, 70.0, 80.0], "AUXTIN0").color(80.0) == WARM);
+        assert!(feed(&[80.0; 40], "CPUTIN").color(80.0) == WARM);
+        assert!(!feed(&[26.0; 40], "AUXTIN3").probably_not_connected());
     }
 
     /// Power needs two samples, so it arrives after the temperature. Two headings with the same
