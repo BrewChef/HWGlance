@@ -1,3 +1,7 @@
+## 0.12.1
+
+- Fixed: on the Sensors page the processor could appear twice, and neither of the two could be folded. Everything about one device is now in one group, and disks are listed together
+
 ## 0.12.0
 
 - Windows: disk health on the Storage page: how much of the rated life is used, hours powered on, data written and errors, with a warning on the overview when a disk is wearing out or failing. NVMe disks show it at once; for SATA disks, press "Show health of all disks" and approve the Windows prompt. No extra driver is needed
