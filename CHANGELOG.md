@@ -1,3 +1,7 @@
+## 1.0.0
+
+- The menu on the left opens and closes when you click a name, not only the small arrow, just like the groups on the Sensors page
+
 ## 0.12.1
 
 - Fixed: on the Sensors page the processor could appear twice, and neither of the two could be folded. Everything about one device is now in one group, and disks are listed together
