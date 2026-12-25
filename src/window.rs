@@ -23,7 +23,11 @@ enum Page { Overview, Usage, Sensors, Section(usize), Device(usize, usize) }
 /// Seconds of history behind each small graph.
 const HISTORY: usize = 60;
 
-struct Row { a: Reading, min: f64, max: f64, sum: f64, n: u32, fresh: bool }
+struct Row {
+    a: Reading, min: f64, max: f64, sum: f64, n: u32, fresh: bool,
+    /// (group, reading) in the order they were read.
+    place: (usize, usize),
+}
 
 struct App {
     rx: Receiver<Message>,
@@ -127,22 +131,7 @@ impl App {
                     self.usage = usage;
                     let fields = self.hw.iter_mut().flat_map(|s| &mut s.devices).flat_map(|e| &mut e.fields);
                     if let (Some(f), Some(o)) = (fields.into_iter().find(|f| f.name == tr("Uptime")), uptime) { f.value = o; }
-                    self.rows.iter_mut().for_each(|r| r.fresh = false);
-                    for a in v {
-                        match self.rows.iter_mut()
-                            .find(|r| !r.fresh && r.a.group == a.group && r.a.name == a.name && r.a.unit == a.unit) {
-                            Some(r) => {
-                                r.min = r.min.min(a.value);
-                                r.max = r.max.max(a.value);
-                                r.sum += a.value;
-                                r.n += 1;
-                                r.fresh = true;
-                                r.a = a;
-                            }
-                            None => self.rows.push(Row { min: a.value, max: a.value, sum: a.value, n: 1, fresh: true, a }),
-                        }
-                    }
-                    self.rows.retain(|r| r.fresh); // e.g. a USB disk that was unplugged
+                    update_rows(&mut self.rows, v);
                 }
             }
         }
@@ -480,6 +469,34 @@ impl App {
     }
 }
 
+/// Takes in new readings, keeping the lowest, highest and average so far. The rows follow the order
+/// of the readings, with everything in one group together, however late a sensor turns up.
+fn update_rows(rows: &mut Vec<Row>, readings: Vec<Reading>) {
+    rows.iter_mut().for_each(|r| r.fresh = false);
+    let mut groups: Vec<String> = vec![];
+    for (i, a) in readings.into_iter().enumerate() {
+        let group = groups.iter().position(|g| *g == a.group).unwrap_or_else(|| {
+            groups.push(a.group.clone());
+            groups.len() - 1
+        });
+        let place = (group, i);
+        match rows.iter_mut().find(|r| !r.fresh && r.a.group == a.group && r.a.name == a.name && r.a.unit == a.unit) {
+            Some(r) => {
+                r.min = r.min.min(a.value);
+                r.max = r.max.max(a.value);
+                r.sum += a.value;
+                r.n += 1;
+                r.fresh = true;
+                r.place = place;
+                r.a = a;
+            }
+            None => rows.push(Row { min: a.value, max: a.value, sum: a.value, n: 1, fresh: true, place, a }),
+        }
+    }
+    rows.retain(|r| r.fresh); // e.g. a USB disk that was unplugged
+    rows.sort_by_key(|r| r.place);
+}
+
 fn admin_tip() -> &'static str {
     tr(if cfg!(windows) {
         "Asks Windows for administrator approval. Only a small helper runs with administrator rights, it only reads, and it stops when HWGlance closes."
@@ -661,5 +678,30 @@ fn process_card(ui: &mut egui::Ui, u: &UsageSnapshot) {
     if u.processes.is_empty() { ui.weak(tr("Measuring…")); return; }
     for p in &u.processes {
         row(ui, &p.name, &format!("{} % · {}", fmt1(p.cpu), gib(p.memory)));
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn reading(group: &str, name: &str, value: f64) -> Reading {
+        Reading { group: group.into(), name: name.into(), value, unit: "", limit: None }
+    }
+
+    /// Power needs two samples, so it arrives after the temperature. Two headings with the same
+    /// name share one open/closed state, and then neither can be folded.
+    #[test]
+    fn a_late_sensor_joins_its_group() {
+        let mut rows = vec![];
+        update_rows(&mut rows, vec![reading("Processor", "Temperature", 50.0), reading("Disk 2", "Temperature", 40.0)]);
+        update_rows(&mut rows, vec![reading("Processor", "Power", 30.0), reading("Processor", "Temperature", 60.0),
+            reading("Disk 0", "Temperature", 30.0), reading("Disk 2", "Temperature", 41.0), reading("Processor", "Clock", 1.0)]);
+        let order: Vec<_> = rows.iter().map(|r| (r.a.group.as_str(), r.a.name.as_str())).collect();
+        assert_eq!(order, [("Processor", "Power"), ("Processor", "Temperature"), ("Processor", "Clock"), ("Disk 0", "Temperature"), ("Disk 2", "Temperature")]);
+        let t = &rows[1];
+        assert_eq!((t.min, t.max, t.n), (50.0, 60.0, 2));
+        update_rows(&mut rows, vec![reading("Disk 0", "Temperature", 30.0)]);
+        assert_eq!(rows.len(), 1);
     }
 }
