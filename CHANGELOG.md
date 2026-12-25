@@ -1,3 +1,7 @@
+## 1.0.1
+
+- An extra temperature input on the motherboard (AUXTIN) that is hot but never moves is now marked "probably not connected" and shown in grey instead of as a warning. If it starts to move, it is treated as a real temperature again. Point at an AUXTIN name for an explanation
+
 ## 1.0.0
 
 - The menu on the left opens and closes when you click a name, not only the small arrow, just like the groups on the Sensors page

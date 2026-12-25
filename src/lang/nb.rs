@@ -309,4 +309,6 @@ pub const TEXT: &[(&str, &str)] = &[
     ("{} is failing. Copy your files to another disk now, and replace it.", "{} svikter. Kopier filene dine til en annen disk nå, og bytt den ut."),
     ("{} shows wear or errors. Make sure you have a backup, and plan to replace it.", "{} viser slitasje eller feil. Sørg for at du har sikkerhetskopi, og planlegg å bytte den."),
     ("Show health of all disks", "Vis helse for alle disker"),
+    ("{} (probably not connected)", "{} (trolig ikke tilkoblet)"),
+    ("An extra input on the motherboard's monitoring chip. The board maker decides what it measures, if anything. Without a probe it shows a number that means nothing.", "En ekstra inngang på hovedkortets sensorbrikke. Hovedkortprodusenten bestemmer hva den måler, om den måler noe. Uten føler viser den et tall som ikke betyr noe."),
 ];
