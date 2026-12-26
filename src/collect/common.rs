@@ -113,6 +113,39 @@ pub fn memory_hints(list: &[SlotInfo]) -> Vec<Hint> {
     vec![]
 }
 
+/// The app's own usage: (memory in bytes, percent of the whole CPU).
+#[cfg(not(target_os = "linux"))]
+#[derive(Default)]
+pub struct SelfUsage {
+    sys: Option<sysinfo::System>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl SelfUsage {
+    pub fn read(&mut self) -> Option<(u64, f64)> {
+        let pid = sysinfo::get_current_pid().ok()?;
+        if self.sys.is_none() { self.sys = sysinfo::System::new().ok(); }
+        let sys = self.sys.as_mut()?;
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        let p = sys.process(pid)?;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        Some((p.memory(), p.cpu_usage() as f64 / cores))
+    }
+}
+
+/// The five programs that use the processor the most, as a share of the whole processor.
+#[cfg(not(target_os = "linux"))]
+pub fn most_active(sys: &sysinfo::System) -> Vec<crate::model::Process> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    let mut list: Vec<crate::model::Process> = sys.processes().values()
+        .filter(|p| p.memory() > 0)
+        .map(|p| crate::model::Process { name: p.name().to_string_lossy().trim_end_matches(".exe").to_string(), cpu: p.cpu_usage() as f64 / cores, memory: p.memory() })
+        .collect();
+    list.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
+    list.truncate(5);
+    list
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

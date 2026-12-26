@@ -1,6 +1,7 @@
 //! Reads Windows Management Instrumentation (WMI) and Windows' own counters.
 //! Needs no administrator rights. Processor temperature, fans, voltages and the health of SATA
 //! disks come from the administrator helper (see elevate.rs).
+pub use super::common::SelfUsage;
 use super::common::*;
 use super::device;
 use super::product_key::{self, Installed};
@@ -798,24 +799,6 @@ pub fn hints() -> Vec<Hint> {
 
 // ───────────────────────── Live values ─────────────────────────
 
-/// The app's own usage: (memory in bytes, percent of the whole CPU).
-#[derive(Default)]
-pub struct SelfUsage {
-    sys: Option<System>,
-}
-
-impl SelfUsage {
-    pub fn read(&mut self) -> Option<(u64, f64)> {
-        let pid = sysinfo::get_current_pid().ok()?;
-        if self.sys.is_none() { self.sys = System::new().ok(); }
-        let sys = self.sys.as_mut()?;
-        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-        let p = sys.process(pid)?;
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-        Some((p.memory(), p.cpu_usage() as f64 / cores))
-    }
-}
-
 #[derive(Default)]
 pub struct Sensors {
     sys: Option<System>,
@@ -1024,14 +1007,7 @@ impl Usage {
         }
         if processes && let Some(sys) = self.sys.as_mut() {
             sys.refresh_processes(ProcessesToUpdate::All, true);
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-            let mut list: Vec<Process> = sys.processes().values()
-                .filter(|p| p.memory() > 0)
-                .map(|p| Process { name: p.name().to_string_lossy().trim_end_matches(".exe").to_string(), cpu: p.cpu_usage() as f64 / cores, memory: p.memory() })
-                .collect();
-            list.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
-            list.truncate(5);
-            u.processes = list;
+            u.processes = most_active(sys);
         }
         u
     }
