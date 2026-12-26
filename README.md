@@ -1,8 +1,8 @@
 # HWGlance
 
-A tidy overview of the hardware in your PC, with live sensors, search and reports. Written in Rust.
+A tidy overview of the hardware in your PC or Mac, with live sensors, search and reports. Written in Rust.
 
-Works on Linux and Windows. macOS is planned. The interface is in English and Norwegian.
+Works on Linux, Windows and macOS. The interface is in English and Norwegian.
 
 ![HWGlance showing the overview page](docs/screenshot.png)
 
@@ -24,11 +24,19 @@ Each release from 0.7.1 on includes `SHA256SUMS`, so you can check that a downlo
 
 On Windows the processor temperature and power need the free [PawnIO](https://pawnio.eu) driver, which Windows requires before a program may read them. Install it once; then press **Show** on the Usage page and approve the Windows prompt. The same step shows fan speeds, motherboard voltages and board temperatures on boards with a Nuvoton NCT6796D–NCT6799D monitoring chip; HWGlance only reads from the chip and waits its turn with other monitoring programs. It includes only PawnIO's signed modules for AMD and Intel processors and for the motherboard chip (LGPL 2.1, see `packaging/windows/pawnio`).
 
+## Install on a Mac (macOS 11 or newer, Apple Silicon and Intel)
+
+Download `hwglance-*.dmg` from the [latest release](https://github.com/BrewChef/HWGlance/releases/latest), open it and drag HWGlance to **Applications**. The first time you open it, macOS says it cannot check the app, because it is not signed with a paid certificate. Go to **System Settings → Privacy & Security**, scroll down to **Security** and choose **Open Anyway**.
+
+Temperature, power and fan speeds need no password or driver on a Mac. On Apple Silicon they come through the [macmon](https://github.com/vladkens/macmon) library (MIT).
+
 ## Use
 
 Start it from the menu, or run it in a terminal, which also works over SSH:
 
     hwglance --text
+
+On a Mac the program is inside the app: `/Applications/HWGlance.app/Contents/MacOS/hwglance --text`.
 
 `--html` and `--json` print a report. Serial numbers, product keys, IP and MAC addresses are hidden unless you add `--show-private`.
 
@@ -56,10 +64,10 @@ Needs Rust 1.95 or newer:
     rustup default stable
     cargo run --release
 
-`packaging/build-deb.sh` builds the package.
+`packaging/build-deb.sh` builds the Linux package, and `packaging/macos/build-dmg.sh` the Mac app (on a Mac).
 
 - `src/model.rs`: the shared data model
-- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev, `windows.rs` reads WMI, and `device.rs` asks devices directly. `smart.rs` reads disk health. `common.rs` holds what they share
+- `src/collect/`: one collector per operating system. `linux.rs` reads /proc, /sys and udev, `windows.rs` reads WMI, `macos.rs` reads the IORegistry (`iokit.rs`) and system_profiler, `smc.rs` the sensors in Intel Macs, and `device.rs` asks devices directly. `smart.rs` reads disk health. `common.rs` holds what they share
 - `src/window.rs`: the interface (egui)
 - `src/report.rs`: text, HTML and JSON
 - `src/lang.rs` and `src/lang/`: languages. A new one is a single translation table

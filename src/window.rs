@@ -81,7 +81,9 @@ pub fn start(network: bool) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 720.0])
             .with_min_inner_size([680.0, 420.0]).with_app_id("hwglance")
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../icon.png")).expect("valid icon")),
+            // A Mac app brings its own icon, and an empty one here leaves it alone.
+            .with_icon(if cfg!(target_os = "macos") { egui::IconData::default() }
+                else { eframe::icon_data::from_png_bytes(include_bytes!("../icon.png")).expect("valid icon") }),
         ..Default::default()
     };
     eframe::run_native("HWGlance", options, Box::new(|cc| {
@@ -383,7 +385,12 @@ impl App {
             ui.hyperlink_to(tr("Get the PawnIO driver"), "https://pawnio.eu");
             return;
         }
-        if access != collect::PowerAccess::Admin { return; }
+        if access == collect::PowerAccess::Open {
+            for n in ["Temperature", "Power"] {
+                if let Some(r) = self.reading(tr("Processor"), tr(n)) { row(ui, tr(n), &r.format(r.value)); }
+            }
+            return;
+        }
         let state = elevate::state();
         // The helper runs, for the disks or the motherboard, but the processor's sensors are out of reach.
         if let Some(why) = elevate::cpu_missing().filter(|_| state == elevate::State::On) { ui.weak(why); return; }

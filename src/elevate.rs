@@ -201,5 +201,5 @@ fn run(repaint: &dyn Fn()) -> State {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 fn run(_: &dyn Fn()) -> State {
-    State::Failed(tr("Not available on this system yet").into())
+    State::Failed(tr("Not available on this machine").into())
 }

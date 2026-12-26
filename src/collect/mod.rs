@@ -1,4 +1,5 @@
 //! One collector per operating system, all exposing the same functions.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod common;
 #[cfg(any(windows, test))]
 mod product_key;
@@ -20,54 +21,14 @@ mod device;
 #[cfg(windows)]
 pub use windows::{SelfUsage, Sensors, Usage, clock, collect, disks_need_admin, helper, hints, uptime};
 
-#[cfg(not(any(target_os = "linux", windows)))]
-mod other {
-    use crate::lang::tr;
-    use crate::model::*;
-    pub fn collect() -> Vec<Section> {
-        vec![Section {
-            name: tr("System").into(),
-            summary: tr("The collector for this system is not written yet").into(),
-            devices: vec![],
-        }]
-    }
-    pub fn hints() -> Vec<Hint> {
-        vec![]
-    }
-    pub fn uptime() -> Option<String> {
-        None
-    }
-    pub fn clock() -> Option<(String, String)> {
-        None
-    }
-    pub fn helper() {}
-    pub fn disks_need_admin() -> bool {
-        false
-    }
-    #[derive(Default)]
-    pub struct Usage;
-    impl Usage {
-        pub fn read(&mut self, _processes: bool) -> UsageSnapshot {
-            UsageSnapshot::default()
-        }
-    }
-    #[derive(Default)]
-    pub struct SelfUsage;
-    impl SelfUsage {
-        pub fn read(&mut self) -> Option<(u64, f64)> {
-            None
-        }
-    }
-    #[derive(Default)]
-    pub struct Sensors;
-    impl Sensors {
-        pub fn read(&mut self) -> Vec<Reading> {
-            vec![]
-        }
-    }
-}
-#[cfg(not(any(target_os = "linux", windows)))]
-pub use other::{SelfUsage, Sensors, Usage, clock, collect, disks_need_admin, helper, hints, uptime};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+mod iokit;
+#[cfg(any(all(target_os = "macos", target_arch = "x86_64"), test))]
+mod smc;
+#[cfg(target_os = "macos")]
+pub use macos::{SelfUsage, Sensors, Usage, clock, collect, disks_need_admin, helper, hints, uptime};
 
 /// How the processor's power use can be read on this system.
 #[derive(PartialEq)]
@@ -77,11 +38,12 @@ pub enum PowerAccess {
     Admin,
     /// Only with a kernel driver HWGlance does not include.
     Driver,
-    Unavailable,
+    /// Among the ordinary sensors, for everyone.
+    Open,
 }
 
 /// Linux asks for the administrator password. Windows needs the PawnIO driver first, and then
-/// asks for approval in the same way.
+/// asks for approval in the same way. A Mac lets every program read it.
 pub fn power_access() -> PowerAccess {
     #[cfg(target_os = "linux")]
     return PowerAccess::Admin;
@@ -90,8 +52,8 @@ pub fn power_access() -> PowerAccess {
         static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         return if *INSTALLED.get_or_init(pawnio::installed) { PowerAccess::Admin } else { PowerAccess::Driver };
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    return PowerAccess::Unavailable;
+    #[cfg(target_os = "macos")]
+    return PowerAccess::Open;
 }
 
 /// Shown on the sensor page when the system keeps sensors from ordinary programs.

@@ -1,3 +1,12 @@
+## 1.1.0
+
+- HWGlance now runs on Macs, both with Apple Silicon and with Intel processors, from macOS 11
+- Mac: the model, the processor with its performance and efficiency cores, memory, graphics, displays, disks, network, Bluetooth devices with battery level, sound, USB devices and battery health
+- Mac: temperature, power, clock speeds and fans, without a password or a driver
+- Mac: the Usage page, with memory counted as in Activity Monitor
+- Mac: the Security page shows FileVault, System Integrity Protection, Gatekeeper and the firewall
+- Mac: a warning on the overview when a disk is failing, the battery needs service or memory runs out
+
 ## 1.0.1
 
 - An extra temperature input on the motherboard (AUXTIN) that is hot but never moves is now marked "probably not connected" and shown in grey instead of as a warning. If it starts to move, it is treated as a real temperature again. Point at an AUXTIN name for an explanation

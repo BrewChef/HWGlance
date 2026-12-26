@@ -103,7 +103,7 @@ mod test {
     #[test]
     fn nothing_untranslated() {
         let mut missing = vec![];
-        for src in [include_str!("collect/linux.rs"), include_str!("collect/windows.rs"), include_str!("report.rs"), include_str!("window.rs")] {
+        for src in [include_str!("collect/linux.rs"), include_str!("collect/windows.rs"), include_str!("collect/macos.rs"), include_str!("report.rs"), include_str!("window.rs")] {
             for call in ["tr(\"", "trf(\"", ".add(\"", ".add_opt(\"", ".private(\"", "Device::new(\""] {
                 // An escaped quote is part of the text, not its end.
                 for part in src.replace("\\\"", "\u{1}").split(call).skip(1) {

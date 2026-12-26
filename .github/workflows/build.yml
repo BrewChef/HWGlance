@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -49,9 +49,46 @@ jobs:
             target/hwglance-*-setup.exe
             target/windows-report.txt
 
+  mac:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable
+      - run: packaging/macos/build-dmg.sh
+      - name: Try the program on this Mac
+        run: |
+          app=target/dmg/HWGlance.app
+          lipo -info $app/Contents/MacOS/hwglance
+          time $app/Contents/MacOS/hwglance --text --offline | tee target/mac-report.txt
+          open $app --args --offline
+          sleep 15
+          pgrep -x hwglance
+          screencapture -x target/mac-window.png || true
+          pkill -x hwglance
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            target/hwglance-*.dmg
+            target/mac-report.txt
+            target/mac-window.png
+
+  mac-intel:
+    needs: mac
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+      - name: Try the same program on a Mac with an Intel processor
+        run: |
+          hdiutil attach hwglance-*.dmg -mountpoint /tmp/hwglance -nobrowse
+          /tmp/hwglance/HWGlance.app/Contents/MacOS/hwglance --text --offline
+
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: [test, windows]
+    needs: [test, windows, mac, mac-intel]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -63,6 +100,10 @@ jobs:
         with:
           name: windows
           path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: target
       - name: Publish
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -71,7 +112,7 @@ jobs:
             exit 1
           fi
           packaging/release-notes.sh > notes.md
-          (cd target && sha256sum hwglance_*_amd64.deb hwglance-*-setup.exe > SHA256SUMS && cat SHA256SUMS)
-          gh release create "v$v" target/*.deb target/hwglance-*-setup.exe target/SHA256SUMS --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file notes.md
+          (cd target && sha256sum hwglance_*_amd64.deb hwglance-*-setup.exe hwglance-*.dmg > SHA256SUMS && cat SHA256SUMS)
+          gh release create "v$v" target/*.deb target/hwglance-*-setup.exe target/hwglance-*.dmg target/SHA256SUMS --target "$GITHUB_SHA" --title "HWGlance $v" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
