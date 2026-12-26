@@ -204,7 +204,7 @@ fn processor() -> Section {
         }
     }
     e.add_opt("Base frequency", sysctl_number("hw.cpufrequency").filter(|f| *f > 0).map(|f| format!("{} GHz", decimal(f as f64 / 1e9, 2))));
-    if kinds.iter().any(|k| k.l2.is_some()) {
+    if kinds.len() > 1 && kinds.iter().any(|k| k.l2.is_some()) {
         let l2: Vec<String> = kinds.iter().filter_map(|k| Some(format!("{}: {}", core_label(&k.name), gib(k.l2?)))).collect();
         e.add("L2 cache", l2.join(", "));
     } else {
@@ -358,8 +358,8 @@ impl Disk {
         let protocol = driver.above("Protocol Characteristics");
         let about = driver.above("Device Characteristics");
         let bus = text(&protocol, "Physical Interconnect").unwrap_or_default();
-        if bus == "Virtual Interface" && !virtual_machine() { return None; }
         let model = [text(&about, "Vendor Name"), text(&about, "Product Name")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if model.contains("Disk Image") || bus == "Virtual Interface" && !virtual_machine() { return None; }
         Some(Self {
             id: driver.below("BSD Name").as_str()?.to_string(),
             model,
@@ -697,7 +697,9 @@ fn gpus() -> Vec<(String, Value, Option<u64>)> {
     iokit::all("IOAccelerator").iter().filter_map(|g| {
         let stats = g.get("PerformanceStatistics");
         if !stats.is_object() { return None; }
-        let name = g.above("model").as_str().map(String::from).or_else(|| text(report("SPDisplaysDataType").first()?, "_name"))?;
+        // Without a name of its own, the nearest one above can be that of the whole Mac.
+        let name = g.above("model").as_str().map(String::from).filter(|m| sysctl_text("hw.model").as_ref() != Some(m))
+            .or_else(|| text(report("SPDisplaysDataType").first()?, "_name")).unwrap_or(tr("Built-in").into());
         let total = if apple_silicon() { sysctl_number("hw.memsize") } else { g.above("VRAM,totalMB").as_u64().map(|m| m << 20) };
         Some((format!("{}: {name}", tr("Graphics")), stats, total))
     }).collect()
@@ -764,6 +766,10 @@ impl Sensors {
             out.push(reading(tr(THREAD_LOAD), trf("Thread {}", &[&i]), c.usage() as f64, "%"));
         }
         out.extend(self.chip.clocks());
+        // The chip and the graphics driver both tell about the graphics; each group is listed once.
+        let mut groups: Vec<String> = vec![];
+        for r in &out { if !groups.contains(&r.group) { groups.push(r.group.clone()); } }
+        out.sort_by_key(|r| groups.iter().position(|g| *g == r.group));
         out
     }
 }
